@@ -35,7 +35,13 @@ enum Connect {
         cfg.capture.maxFPS = Double(args.options["fps"] ?? "4") ?? 4
         cfg.capture.cropToTarget = !args.flags.contains("full-display")
         cfg.captureEnabled = !args.flags.contains("no-capture")
-        if let c = args.options["confirm"] { cfg.autoConfirm = (c == "yes") }
+        if !args.flags.contains("overlay") {
+            let policy = HeadlessConfirmation(flag: args.options["confirm"])
+            cfg.headlessConfirmation = policy
+            if policy.enabled {
+                FileHandle.standardError.write(Data("WARNING: headless auto-confirm is ON\n".utf8))
+            }
+        }
         cfg.flyToTargets = args.flags.contains("overlay")
         if let i = args.options["interrupt-on-input"] { cfg.interruptOnUserInput = (i == "yes") }
         if let t = args.options["pointer-tolerance"] {

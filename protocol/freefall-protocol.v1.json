@@ -528,6 +528,7 @@
         "confirm_id": {"type": "string"},
         "cmd_id": {"type": ["string", "null"]},
         "summary": {"type": "string"},
+        "auto_confirm_allowed": {"type": "boolean", "description": "Only explicit true permits headless auto-approval. Missing means human-only."},
         "countdown_s": {"type": "number"}
       },
       "examples": [{"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60}]

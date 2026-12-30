@@ -58,7 +58,14 @@ on one side and not here fails the tests.
 - Esc twice stops everything (`computer.input.nack` with scope `escape`). A client
   that draws clears its drawings on one Esc and says so (`draw.event` cleared).
 - Drawings never post input and are never drawn over a password field.
-- A client without UI denies every `confirm.request`.
+- Headless confirmations default to denial. The macOS `freefall-client connect`
+  can auto-approve only requests with `auto_confirm_allowed: true`. This requires
+  `--confirm yes`, `FREEFALL_HEADLESS_AUTO_CONFIRM=1`, and a top-level
+  `headless_auto_confirm = true` in `~/.config/freefall/config.toml`.
+  The client uses `python3` with `tomllib` (Python 3.11+) to read that file.
+  Missing eligibility or any missing opt-in leaves the request to time out.
+  Mandatory prompts, including credentials, payments, signatures and Cmd+Q/W,
+  always require a human.
 - The brain listens on loopback only unless the user opts into a remote brain.
 
 ## Saved routines

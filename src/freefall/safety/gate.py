@@ -933,7 +933,7 @@ _COMMAND_END = re.compile(rf"[;&|`){_BREAKS}]")
 # end the command; a line break does.
 _QUOTED = re.compile(rf"""'[^'{_BREAKS}]*'|"[^"{_BREAKS}]*\"""")
 # --yes-live, --no-confirm and their prefixes; connect's --confirmations off
-# and --confirm yes (a headless client then says yes to every confirmation).
+# and --confirm yes (one of the headless auto-confirm opt-ins).
 _CHECKS_OFF = re.compile(
     r"""(?<!\S)(?:--y[\w-]*|--no-c[\w-]*|--confirmations(?:\s+|=)['"]?off\b|--confirm(?:\s+|=)['"]?yes\b)""",
     re.I,

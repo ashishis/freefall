@@ -423,6 +423,7 @@ def test_server_asks_with_confirmations_off(monkeypatch, platform, approve):
             assert (await work) == ["press #2 (ok)"]
             work = asyncio.create_task(s.call("act", lines=["press #1"]))
             q = await until(ws, "confirm.request")
+            assert q["auto_confirm_allowed"] is False
             assert "always asks: payment" in q["summary"] and 'button "Pay now"' in q["summary"]
             await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=approve)
             if approve:

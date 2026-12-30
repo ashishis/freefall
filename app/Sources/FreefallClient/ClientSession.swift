@@ -30,7 +30,7 @@ public struct SessionConfig {
     public var isPrivate: Bool { captureMode.guardsFrames(targetApp: targetApp) }
     public var captureEnabled = true
     /// Without an overlay (freefall-client), confirmations are answered by this policy.
-    public var autoConfirm: Bool? = nil
+    public var headlessConfirmation = HeadlessConfirmation(flag: nil)
     public var staleMs: Double = 1500
     /// The companion flies to each pointer or element action. It flies
     /// alongside the action: the action never waits for it to land.
@@ -1978,11 +1978,12 @@ public final class ClientSession {
         if let o = overlay {
             o.model.requestConfirm(id: r.confirm_id, summary: r.summary,
                                    countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown))
-        } else {
-            let ok = config.autoConfirm ?? false
-            events.log("confirmation \(public: ok ? "approved" : "denied") by --confirm policy")
-            send(EventType.confirmReply, ConfirmReply(confirmID: r.confirm_id, approved: ok))
+        } else if config.headlessConfirmation.approves(r) {
+            let line = "WARNING: AUTO-CONFIRMED \(r.summary.debugDescription)\n"
+            FileHandle.standardError.write(Data(line.utf8))
+            send(EventType.confirmReply, ConfirmReply(confirmID: r.confirm_id, approved: true))
         }
+        // No answer means denial when the brain's request times out.
     }
 
     func ink(_ i: InkDraw) {

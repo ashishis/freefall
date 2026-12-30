@@ -36,7 +36,7 @@ DENY = [
     "true && freefall run --live --no-confirm --text hi",
     "freefall-client connect --mode drive --confirmations off",
     "freefall connect --mode drive --confirmations=off",
-    "freefall connect --mode drive --drive-consent --confirm yes",  # a headless client then says yes to every confirmation
+    "freefall connect --mode drive --drive-consent --confirm yes",  # one of the headless auto-confirm opt-ins
     # Separators inside the quoted task text do not end the command.
     'freefall run --live --text "open Notepad (or WordPad) and type hi" --yes-live',
     'freefall run --live --text "open Notes; type a, b & c" --yes-live',

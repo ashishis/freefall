@@ -72,22 +72,46 @@ class _Session:
     def __init__(self, reply):
         self.reply = reply
         self.labels = []
+        self.state = {}
 
     async def label(self, value):
         self.labels.append(value)
 
     async def request(self, key, kind, timeout, **data):
         assert kind == "confirm.request"
+        self.request_data = data
         return self.reply  # Session.request returns None when it times out
 
 
 @pytest.mark.parametrize("reply", [None, False, "yes", 1, {"ok": True}])
-def test_an_unanswered_or_odd_wire_confirmation_is_no(reply):
+def test_an_unanswered_or_odd_wire_confirmation_is_no(reply, monkeypatch):
+    as_brain_host(monkeypatch, "macos")
     gate = object.__new__(WireGate)
     gate.s = _Session(reply)
-    gate.held = set()
+    SafetyGate.__init__(gate, None, platform="macos")
     ok = run(gate.ask(parse_line('type "send the payment now"'), Verdict("confirm", "risky", 0.9)))
     assert ok is False
+
+
+@pytest.mark.parametrize(
+    "line, force, allowed",
+    [
+        ("press delete", False, True),
+        ("press return", True, False),
+        ('type "send the payment now"', False, False),
+        ('type "login"', False, False),
+        ('type "sign contract"', False, False),
+        ("press cmd+q", False, False),
+        ("press cmd+w", False, False),
+    ],
+)
+def test_headless_eligibility(line, force, allowed, monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    gate = object.__new__(WireGate)
+    gate.s = _Session(None)
+    SafetyGate.__init__(gate, None, platform="macos")
+    run(gate.ask(parse_line(line), Verdict("confirm", "risky", force=force)))
+    assert gate.s.request_data["auto_confirm_allowed"] is allowed
 
 
 def test_a_refused_display_is_an_error_not_the_display_under_the_cursor(monkeypatch):

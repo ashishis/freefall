@@ -49,7 +49,7 @@ from ..redact import redact
 from ..typed_text import scrub as scrub_typed
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
-from ..safety.gate import FLOOR_UNASKED_NOTE, MODIFIER_KEYS, TEXT_VERBS, SafetyGate, _unside, floor_unasked
+from ..safety.gate import FLOOR_UNASKED_NOTE, MODIFIER_KEYS, TEXT_VERBS, SafetyGate, _unside, always_ask_category, floor_unasked
 from ..tasks.routines import Recording
 
 
@@ -261,6 +261,8 @@ class WireGate(SafetyGate):
             confirm_id=key,
             cmd_id=s.cmd_id,
             summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
+            # Mandatory prompts (including held-key closes) require a human.
+            auto_confirm_allowed=not (verdict.force or self.closes(cmd) or always_ask_category(what)),
             countdown_s=60,
         )
         await s.label("Working")
