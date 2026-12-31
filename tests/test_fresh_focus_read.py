@@ -69,6 +69,30 @@ def test_the_more_cautious_verdict_stands(monkeypatch):
     assert out.action == "confirm" and out.risk == 0.7
 
 
+def test_a_forced_ask_from_the_read_stands_over_a_plain_confirm(monkeypatch):
+    # The planned focus asked as an ordinary confirmation; the read found a
+    # payment: the forced ask stands (it asks with confirmations off, and
+    # hands-off mode never answers it), with the higher risk.
+    g = gate()
+    plain = Verdict("confirm", "the focused element is button", 0.2)
+
+    async def payment(*a, **kw):
+        return Verdict("confirm", "always asks: payment", None, force=True)
+
+    monkeypatch.setattr(g, "assess", payment)
+    out = fresh(g, "press return", plain, QUICK, **PLAN)
+    assert out.action == "confirm" and out.force and out.reason == "always asks: payment" and out.risk == 0.2
+    # A forced first verdict keeps its own reason over a plain read.
+    forced = Verdict("confirm", "always asks: credentials", 0.1, force=True)
+
+    async def plain_read(*a, **kw):
+        return Verdict("confirm", "the focused element is button", 0.3)
+
+    monkeypatch.setattr(g, "assess", plain_read)
+    out = fresh(g, "press return", forced, QUICK, **PLAN)
+    assert out.force and out.reason == "always asks: credentials" and out.risk == 0.3
+
+
 def test_a_deny_or_no_read_is_left_alone():
     g = gate()
     deny = Verdict("deny", "x")

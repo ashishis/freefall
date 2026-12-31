@@ -57,9 +57,10 @@ What a rule can never allowlist (`refusal`), however it reads:
   send confirmation;
 - a line the risk decider scored at HIGH_RISK or above (normalized), or
   could not score at all (UNSCORED_REASONS);
-- a line with a risk word the two allowlist classes do not name (a
-  transfer, an unsubscribe, sharing personal data): the gate's own lists
-  know more verbs than this file does, so those keep asking.
+- a line with a risk word beyond the two classes' own (a transfer, an
+  unsubscribe), or one that hands personal data over ("Share my contacts",
+  decide/local.py hands_over_data): the gate's own lists know more verbs
+  than this file does, so those keep asking.
 
 A rule that lists such a class ("payment", "credentials", "quit" ...) makes
 the whole file invalid, so a typo never widens anything.
@@ -349,7 +350,7 @@ def refusal(cmd: Command, verdict: Verdict, gate: SafetyGate, text: str | None =
     # Lazy: the brain package imports the gate, not the other way round.
     from ..brain.loop import TASK_COMMIT_ASK
     from ..brain.say_turn import SAID_CONFIRM
-    from ..decide.local import risky
+    from ..decide.local import hands_over_data, risky
     from .gate import always_ask_category, split_name
 
     if verdict.reason.startswith((SAID_CONFIRM, TASK_COMMIT_ASK)):
@@ -369,6 +370,10 @@ def refusal(cmd: Command, verdict: Verdict, gate: SafetyGate, text: str | None =
         text = confirmation_text(cmd, verdict)
     if category := always_ask_category(text):
         return f"names {category}"
+    if hands_over_data(text):
+        # "Share my contacts", "Upload your photos": a send by another name
+        # (decide/local.py), whatever class word starts it.
+        return "hands over personal data"
     if verdict.reason.startswith(UNSCORED_REASONS):
         return "the risk is unknown"
     if verdict.risk is not None and verdict.risk >= HIGH_RISK:

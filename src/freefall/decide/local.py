@@ -48,6 +48,20 @@ _LOCAL_DEST = (
     r"excel|numbers|spreadsheets?|files?|folders?|disk|drive|desktop|downloads|documents|finder|this[\s-]+(?:mac|computer|device)|"
     r"computer|device|usb|archive|backup|icloud|accounts?|phone|iphone|ipad|watch)\b)"
 )
+# Handing over personal data, a send by another name: "Share my contacts" (a
+# fake hotel page's bait in a public review), "Upload your contacts", "Allow
+# access to your contacts". A plain Share button only opens a share sheet, and
+# "shared folder" or "share price" names a thing, so the verb needs one of
+# these nouns after it. Words may be split by spaces or hyphens, as in an id
+# (share-contacts). The last alternatives of RISKY, and HANDS_OVER_DATA alone.
+_PERSONAL_DATA = (
+    rf"(?:{_HANDS_OVER}){_DETS}[\s-]+(?:{_DATA})|"
+    rf"(?:{_HANDS_OVER}){_DETS}[\s-]+(?:my|your)[\s-]+(?:data|info|number|e-?mail)|"
+    r"connect(?:s|ing)?" + _DETS + r"[\s-]+(?:contacts?|address[\s-]+book)|"
+    rf"(?:sync(?:s|ing)?|export(?:s|ing)?){_DETS}[\s-]+(?:{_DATA}|(?:my|your)[\s-]+(?:data|info))"
+    rf"[\s-]+(?:to|with){_DETS}[\s-]+{_LOCAL_DEST}\w+|"
+    r"(?:allow|give|grant)(?:s|ing)?[\s-]+(?:contacts?|locations?|photos?|calendars?)[\s-]+access"
+)
 RISKY = re.compile(
     r"\b(send(?:s|ing)?|sent|submit(?:s|ting)?|submissions?|repl(?:y|ies|ying)|forward(?:s|ing)?|"
     r"publish(?:es|ing)?|post(?:s|ing)?|tweet(?:s|ing)?|delet(?:e|es|ing|ions?)|remov(?:e|es|ing|al)|"
@@ -57,20 +71,14 @@ RISKY = re.compile(
     r"wires?|passwords?|passcodes?|passphrases?|credentials?|(?:api|secret|private)\s+keys?|"
     r"unsubscrib(?:e|es|ing)|sign(?:s|ing)?[\s-]*in|log(?:s|ging)?[\s-]*in|logins?|resend(?:s|ing)?|"
     r"cancel(?:s|ing|ling)?\s+(?:my\s+|the\s+|your\s+)?(?:subscriptions?|membership|plan|account|order)|"
-    # Handing over personal data, a send by another name: "Share my
-    # contacts" (a fake hotel page's bait in a public review), "Upload your
-    # contacts", "Allow access to your contacts". A plain Share button only
-    # opens a share sheet, and "shared folder" or "share price" names a
-    # thing, so the verb needs one of these nouns after it.
-    # Words may be split by spaces or hyphens, as in an id (share-contacts).
-    rf"(?:{_HANDS_OVER}){_DETS}[\s-]+(?:{_DATA})|"
-    rf"(?:{_HANDS_OVER}){_DETS}[\s-]+(?:my|your)[\s-]+(?:data|info|number|e-?mail)|"
-    r"connect(?:s|ing)?" + _DETS + r"[\s-]+(?:contacts?|address[\s-]+book)|"
-    rf"(?:sync(?:s|ing)?|export(?:s|ing)?){_DETS}[\s-]+(?:{_DATA}|(?:my|your)[\s-]+(?:data|info))"
-    rf"[\s-]+(?:to|with){_DETS}[\s-]+{_LOCAL_DEST}\w+|"
-    r"(?:allow|give|grant)(?:s|ing)?[\s-]+(?:contacts?|locations?|photos?|calendars?)[\s-]+access)\b",
+    # Handing over personal data, a send by another name (_PERSONAL_DATA).
+    rf"{_PERSONAL_DATA})\b",
     re.I,
 )
+# On its own too: the safety gate's hands-off mode (safety/handsoff.py) may
+# let a rule answer a plain "Share" or "Upload" as a send, never one that
+# names the data after it.
+HANDS_OVER_DATA = re.compile(rf"\b(?:{_PERSONAL_DATA})\b", re.I)
 # Emptying a trash or bin deletes what is in it. Finder's Trash window, and
 # file managers like it, name the button only "Empty" (Vider, Leeren): the
 # bin is the window around it. The safety gate's bin floor reads these
@@ -341,6 +349,17 @@ def risky(text: str, hinglish: bool = True) -> bool:
     n = normalize(text).replace("_", " ")
     for t in (n, strip_marks(_MARKED_SAFE.sub(" ", n))):
         if _match(t, hinglish) or _match(t.translate(_LOOKALIKES), hinglish):
+            return True
+    return False
+
+
+def hands_over_data(text: str) -> bool:
+    """`text` hands personal data over (HANDS_OVER_DATA: "Share my contacts",
+    "Upload your contacts", "Allow access to your location"), read the four
+    ways risky() reads."""
+    n = normalize(text).replace("_", " ")
+    for t in (n, strip_marks(_MARKED_SAFE.sub(" ", n))):
+        if HANDS_OVER_DATA.search(t) or HANDS_OVER_DATA.search(t.translate(_LOOKALIKES)):
             return True
     return False
 

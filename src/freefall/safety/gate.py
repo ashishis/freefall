@@ -6215,8 +6215,9 @@ class SafetyGate:
         the brain's planned focus while no client report counted (a line just
         before it moved focus, case real-237), once the client read the focus
         on demand: the line is assessed again with that focus and app, and the
-        more cautious verdict stands (deny over confirm over allow, the higher
-        risk). It never asks less than the first verdict. What the read adds
+        more cautious verdict stands (deny over confirm over allow, a forced
+        confirm over a plain one, the higher risk). It never asks less than
+        the first verdict. What the read adds
         is the element and its container, which the client checks again right
         before the key goes out (`expect_focus`)."""
         if v.action == "deny" or not isinstance(read_focus, dict) or not read_focus.get("role"):
@@ -6232,6 +6233,11 @@ class SafetyGate:
         risk = max(risks) if risks else None
         rank = {"allow": 0, "confirm": 1, "deny": 2}
         if rank.get(again.action, 2) > rank.get(v.action, 2):
+            return replace(again, risk=risk)
+        if again.action == v.action == "confirm" and again.force and not v.force:
+            # The read found a credential, signature or payment: that ask
+            # stands over the first reason (it asks with confirmations off,
+            # and hands-off mode never answers it).
             return replace(again, risk=risk)
         return replace(v, risk=risk)
 

@@ -376,6 +376,14 @@ def test_a_non_matching_action_still_asks(tmp_path, monkeypatch):
         ('type "resend it"', Verdict("confirm", "risky", 0.75), "risk word"),
         ("click 100 200", Verdict("confirm", 'target is button "Submit transfer"', 0.75), "risk word"),
         ("click 100 200", Verdict("confirm", 'target is button "Remove and unsubscribe"', 0.75), "risk word"),
+        # Handing personal data over is a send by another name (decide/local.py).
+        ("click 100 200", Verdict("confirm", 'target is button "Share my contacts"', 0.75), "personal data"),
+        ("click 100 200", Verdict("confirm", 'target is button "Upload your photos"', 0.75), "personal data"),
+        (
+            "click 100 200",
+            Verdict("confirm", 'target is button "Allow access to your location"', 0.75),
+            "personal data",
+        ),
         # No score at all: there is no "not high-risk" to go on.
         ("click 100 200", Verdict("confirm", "no usable risk score: hosted"), "risk is unknown"),
         ("click 100 200", Verdict("confirm", "a key or mouse button is held (fast path withdrawn)"), "risk is unknown"),
@@ -393,6 +401,16 @@ def test_a_hard_exclusion_asks_even_when_a_rule_matches(tmp_path, monkeypatch, l
     fine = Verdict("confirm", 'target is button "Send"', 0.75)
     assert refusal(CLICK, fine, gate) == ""
     assert s.hands_off.permits(CLICK, fine, gate, session_context(s, CLICK)) is not None
+
+
+def test_a_plain_share_post_or_upload_is_a_send_a_rule_may_allow(tmp_path, monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    s = notes_session(policy(tmp_path, NOTES))
+    gate = wire_gate(s)
+    for name in ("Share", "Post", "Upload", "Send"):
+        v = Verdict("confirm", f'target is button "{name}"', 0.5)
+        assert refusal(CLICK, v, gate) == "", name
+        assert s.hands_off.permits(CLICK, v, gate, session_context(s, CLICK)) is not None, name
 
 
 def test_a_return_after_a_typed_line_the_gate_could_not_check_asks(tmp_path, monkeypatch):
