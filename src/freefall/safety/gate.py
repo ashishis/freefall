@@ -3631,6 +3631,11 @@ class Verdict:
     # shown in the terminal prompt so the yes is for that window. Set only
     # for a line bound to its planned window; "" keeps the prompt as it was.
     into: str = ""
+    # Another verdict's reason this one absorbed (with_fresh_read): the fresh
+    # focus read's, when it asked too, for a different reason. Shown nowhere;
+    # hands-off mode (safety/handsoff.py) reads it with `reason`, so every
+    # class and exclusion of both is weighed.
+    other: str = ""
     # Hands-off mode (safety/handsoff.py): the id of the allowlist rule that
     # let this confirmation run without asking; "" when a person answered.
     hands_off: str = ""
@@ -6234,11 +6239,16 @@ class SafetyGate:
         rank = {"allow": 0, "confirm": 1, "deny": 2}
         if rank.get(again.action, 2) > rank.get(v.action, 2):
             return replace(again, risk=risk)
-        if again.action == v.action == "confirm" and again.force and not v.force:
-            # The read found a credential, signature or payment: that ask
-            # stands over the first reason (it asks with confirmations off,
-            # and hands-off mode never answers it).
-            return replace(again, risk=risk)
+        if again.action == v.action == "confirm":
+            if again.force and not v.force:
+                # The read found a credential, signature or payment: that ask
+                # stands over the first reason (it asks with confirmations
+                # off, and hands-off mode never answers it).
+                v, again = again, v
+            if again.reason and again.reason != v.reason:
+                # Both asked, for different reasons: the first is shown, the
+                # other kept for the hands-off check (Verdict.other).
+                return replace(v, risk=risk, other=again.reason)
         return replace(v, risk=risk)
 
     async def check(self, cmd: Command, frame: Frame | None = None, context: str = "") -> Verdict:

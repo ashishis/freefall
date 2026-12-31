@@ -34,6 +34,7 @@ from freefall.safety.handsoff import (
     HandsOff,
     action_classes,
     allowlist_path,
+    confirmation_text,
     destination_apps,
     page_hosts,
     refusal,
@@ -384,6 +385,19 @@ def test_a_non_matching_action_still_asks(tmp_path, monkeypatch):
             Verdict("confirm", 'target is button "Allow access to your location"', 0.75),
             "personal data",
         ),
+        ("click 100 200", Verdict("confirm", 'target is button "shareContacts"', 0.75), "personal data"),
+        ("click 100 200", Verdict("confirm", 'target is button "uploadPhotos"', 0.75), "personal data"),
+        # A fresh focus read that asked for another reason counts too (Verdict.other).
+        (
+            "press return",
+            Verdict("confirm", 'target is button "Send"', 0.2, other="no usable risk score: x"),
+            "risk is unknown",
+        ),
+        (
+            "press return",
+            Verdict("confirm", 'target is button "Send"', 0.2, other='target is button "Pay now"'),
+            "payment",
+        ),
         # No score at all: there is no "not high-risk" to go on.
         ("click 100 200", Verdict("confirm", "no usable risk score: hosted"), "risk is unknown"),
         ("click 100 200", Verdict("confirm", "a key or mouse button is held (fast path withdrawn)"), "risk is unknown"),
@@ -401,6 +415,23 @@ def test_a_hard_exclusion_asks_even_when_a_rule_matches(tmp_path, monkeypatch, l
     fine = Verdict("confirm", 'target is button "Send"', 0.75)
     assert refusal(CLICK, fine, gate) == ""
     assert s.hands_off.permits(CLICK, fine, gate, session_context(s, CLICK)) is not None
+
+
+def test_a_fresh_read_that_found_another_class_asks_a_single_class_rule(tmp_path, monkeypatch):
+    # The plan judged a Return on a send field; the read found a Delete
+    # button under it (SafetyGate.with_fresh_read keeps both reasons): a
+    # send-only rule does not cover a delete, so it asks.
+    as_brain_host(monkeypatch, "macos")
+    s = notes_session(policy(tmp_path, NOTES))
+    gate = wire_gate(s)
+    enter = parse_line("press return")
+    merged = Verdict("confirm", 'target is button "Send"', 0.3, other='target is button "Delete"')
+    assert action_classes(confirmation_text(enter, merged)) == {"send", "delete"}
+    assert refusal(enter, merged, gate) == ""
+    assert s.hands_off.permits(enter, merged, gate, session_context(s, enter)) is None
+    assert run(gate.ask(enter, merged)) is False and len(s.requests) == 1
+    alone = Verdict("confirm", 'target is button "Send"', 0.3)
+    assert s.hands_off.permits(enter, alone, gate, session_context(s, enter)) is not None
 
 
 def test_a_plain_share_post_or_upload_is_a_send_a_rule_may_allow(tmp_path, monkeypatch):

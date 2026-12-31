@@ -335,9 +335,10 @@ def action_classes(text: str) -> frozenset[str]:
 
 
 def confirmation_text(cmd: Command, verdict: Verdict) -> str:
-    """What the classes and refusals read: the line with its element, and
-    the gate's reason (which names the target the floor read)."""
-    return f"{describe_command(cmd)} {verdict.reason}".strip()
+    """What the classes and refusals read: the line with its element, the
+    gate's reason (which names the target the floor read), and the reason
+    of a fresh focus read merged into it (Verdict.other)."""
+    return f"{describe_command(cmd)} {verdict.reason} {verdict.other}".strip()
 
 
 def refusal(cmd: Command, verdict: Verdict, gate: SafetyGate, text: str | None = None) -> str:
@@ -370,11 +371,11 @@ def refusal(cmd: Command, verdict: Verdict, gate: SafetyGate, text: str | None =
         text = confirmation_text(cmd, verdict)
     if category := always_ask_category(text):
         return f"names {category}"
-    if hands_over_data(text):
-        # "Share my contacts", "Upload your photos": a send by another name
-        # (decide/local.py), whatever class word starts it.
+    if hands_over_data(text) or hands_over_data(split_name(text)):
+        # "Share my contacts", "Upload your photos", shareContacts: a send by
+        # another name (decide/local.py), whatever class word starts it.
         return "hands over personal data"
-    if verdict.reason.startswith(UNSCORED_REASONS):
+    if verdict.reason.startswith(UNSCORED_REASONS) or verdict.other.startswith(UNSCORED_REASONS):
         return "the risk is unknown"
     if verdict.risk is not None and verdict.risk >= HIGH_RISK:
         return f"risk score {verdict.risk:.2f} is high-risk"
