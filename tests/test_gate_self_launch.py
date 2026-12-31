@@ -37,6 +37,10 @@ DENY = [
     "freefall-client connect --mode drive --confirmations off",
     "freefall connect --mode drive --confirmations=off",
     "freefall connect --mode drive --drive-consent --confirm yes",  # one of the headless auto-confirm opt-ins
+    # Hands-off mode (safety/handsoff.py): the allowlist answers confirmations.
+    "freefall run --live --hands-off --text hi",
+    "freefall run --live --ha --text hi",  # its argparse prefix
+    "freefall-client connect --mode background --target-app Notes --hands-off",
     # Separators inside the quoted task text do not end the command.
     'freefall run --live --text "open Notepad (or WordPad) and type hi" --yes-live',
     'freefall run --live --text "open Notes; type a, b & c" --yes-live',

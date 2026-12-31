@@ -232,7 +232,7 @@ pub const FREEFALL_AGENT: &str = "(?:\\A|(?<=[\\s;&|(`'\"\u{3}\\\u{a}\\\u{b}\\\u
 pub const FREEFALL_AGENT_V1: &str = "(?:\\A|(?<=[\\s;&|(`'\"\u{3}\\\u{a}\\\u{b}\\\u{c}\\\u{d}\u{1c}\u{1d}\u{1e}\u{85}\u{2028}\u{2029}]))\u{a}        (?:\u{a}            (?:[\\w.~:%$-]*[\\\\/])*(?:python[\\d.]*|py)(?:\\.exe)?['\"]?(?:\\s+-[\\w.]+)*\u{a}            \\s+-m\\s+(?:freefall|freefall)(?:\\.cli)?\u{a}          | (?:(?:uvx|pipx\\s+run|uv\\s+(?:tool\\s+)?run)\\s+)?\u{a}            (?:['\"][^'\"\u{3}\\\u{a}\\\u{b}\\\u{c}\\\u{d}\u{1c}\u{1d}\u{1e}\u{85}\u{2028}\u{2029}]*[\\\\/]|(?:[\\w.~:%$-]*[\\\\/])*)(?:freefall|freefall)(?:-client)?(?:\\.exe)?['\"]?\u{a}        )\u{a}        \\s+(?:run|serve|connect|mcp)\\b";
 
 /// `freefall.safety.gate._CHECKS_OFF`, as written (re.I).
-pub const CHECKS_OFF: &str = "(?<!\\S)(?:--y[\\w-]*|--no-c[\\w-]*|--confirmations(?:\\s+|=)['\"]?off\\b|--confirm(?:\\s+|=)['\"]?yes\\b)";
+pub const CHECKS_OFF: &str = "(?<!\\S)(?:--y[\\w-]*|--no-c[\\w-]*|--ha[\\w-]*|--confirmations(?:\\s+|=)['\"]?off\\b|--confirm(?:\\s+|=)['\"]?yes\\b)";
 
 /// `freefall.safety.gate._QUOTED`, as written (no flags).
 pub const QUOTED: &str = "'[^'\u{3}\\\u{a}\\\u{b}\\\u{c}\\\u{d}\u{1c}\u{1d}\u{1e}\u{85}\u{2028}\u{2029}]*'|\"[^\"\u{3}\\\u{a}\\\u{b}\\\u{c}\\\u{d}\u{1c}\u{1d}\u{1e}\u{85}\u{2028}\u{2029}]*\\\"";
