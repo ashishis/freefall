@@ -119,7 +119,9 @@ final class FakeInputs: AudioInputListing {
         let line = try #require(AnswerText.typeLine("Meet at 3 pm.\nBring slides."))
         s.queue = [WireCommand(cmdID: "c_insert", line: line, frameSeq: nil, mode: "dry-run")]
         s.pump()
-        for _ in 0..<100 where done.isEmpty { try await Task.sleep(nanoseconds: 10_000_000) }
+        // Only a guard against a hang: over as soon as the result is in. In the
+        // full suite run in parallel this took 4 s on a loaded runner, past a 1 s cap.
+        for _ in 0..<3000 where done.isEmpty { try await Task.sleep(nanoseconds: 10_000_000) }
         let (cmd, out) = try #require(done.first)
         #expect(cmd.cmd_id == "c_insert")
         #expect(out.ok && out.via == "dry-run")
