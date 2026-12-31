@@ -195,7 +195,11 @@ import Testing
         s.mailFocusMove = { _ in .composeBody }
         s.noteTask(TaskUpdated(taskID: "1", state: "active", title: "write a new mail to Bob", origin: "user"))
         s.heldFrames(.webPageHidden, since: 1)
-        for _ in 0..<50 { try await Task.sleep(nanoseconds: 10_000_000) }
+        // The move runs on a global queue and reports on the main queue. Only
+        // a guard against a hang: over as soon as the result is in, so the
+        // full suite running in parallel makes this slower, never red.
+        let end = Date().addingTimeInterval(30)
+        while s.mailLastMove.value == nil && Date() < end { try await Task.sleep(nanoseconds: 10_000_000) }
         #expect(s.mailLastMove.value?.moved == false)
         let check = s.mailHoldLift()
         #expect(check(.webPageHidden, .screen(front: 77)) != nil)

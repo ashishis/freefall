@@ -207,6 +207,8 @@ public final class ClientSession {
     /// The app an AX read looks at, and a target's process by name. Tests
     /// swap them to see which process would have been read.
     var appForAX: (String?, ProcessIdentity?) -> NSRunningApplication? = { AXSearch.app(target: $0, bound: $1) }
+    /// The app in front, named in client.state. Replaceable in tests.
+    var frontmostApp: () -> NSRunningApplication? = { Apps.frontmost }
     var processByName: (String) -> pid_t? = { ScreenCapturer.targetProcess($0)?.processIdentifier }
     /// Private mode with no process bound yet (capture not started) or any
     /// more (it stopped): AX answers and state reports read no process at
@@ -1766,7 +1768,7 @@ public final class ClientSession {
 
     func publishState(force: Bool = false) {
         guard mayTalk else { return }
-        let front = Apps.frontmost
+        let front = frontmostApp()
         let p = Displays.pointer
         guard !busy || force else { return }
         let unbound = privateUnbound

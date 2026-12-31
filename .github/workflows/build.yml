@@ -1,0 +1,51 @@
+# Fork build pipeline (added by the fork owner, Dec 30, 2026).
+# Deployment builds come from this pipeline, never from local builds.
+# Runs the full test suites on a macOS runner, then builds the DMG with the
+# same script the release workflow uses and uploads it as a run artifact.
+# Ad-hoc signed: no signing secrets are read here. Tagged releases still go
+# through release.yml, which drafts (never publishes) the release.
+name: Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["deploy/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  tests:
+    name: tests
+    runs-on: [self-hosted, studio]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Python tests
+        run: make test-python
+      - name: Swift tests
+        run: make test-swift
+
+  dmg:
+    name: dmg
+    needs: tests
+    runs-on: [self-hosted, studio]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build DMG
+        run: scripts/build_dmg.sh
+      - name: Upload DMG
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Freefall-macOS-dmg
+          path: dist/Freefall.dmg
+          if-no-files-found: error
