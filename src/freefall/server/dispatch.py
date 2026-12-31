@@ -1517,6 +1517,38 @@ class SessionBrain(Brain):
             return None
         return bundle
 
+    def reported_keys_app(self):
+        """The bundle id of the app keys go to as the client last reported
+        it (`keys_bundle`, else the front app's), fresh or not: where a line
+        just run went, for the sequence evidence (Brain._sequence_evidence,
+        which then checks the report that comes after the line)."""
+        s = self.executor.s
+        for key in ("keys_bundle", "frontmost_bundle"):
+            bundle = s.state.get(key)
+            if isinstance(bundle, str) and 0 < len(bundle) <= 255:
+                return bundle
+        return None
+
+    async def report_after(self, t: float):
+        """The client's report (client.state) that came after monotonic time
+        `t`, a line's result: the app in front and the app keys go to as it
+        names them, and when the app in front last changed. Waited for up to
+        FOCUS_REPORT_LAG_S, as a Drive key line waits for its front report
+        (keys_elsewhere). None when none comes (the line then asks as
+        before)."""
+        s = self.executor.s
+        deadline = time.monotonic() + FOCUS_REPORT_LAG_S
+        while getattr(s, "state_t", 0.0) <= t:
+            if time.monotonic() >= deadline or self._stopping():
+                return None
+            await asyncio.sleep(0.05)
+        return dict(
+            app=s.state.get("frontmost_app"),
+            bundle=s.state.get("frontmost_bundle"),
+            keys=s.state.get("keys_bundle"),
+            front_changed_t=getattr(s, "front_changed_t", 0.0),
+        )
+
     def _note_focus_moved(self):
         if self._keys_refused:
             # keys_elsewhere refused the line: it was never posted, so focus

@@ -99,6 +99,7 @@ from ..safety.gate import (
     FOCUS_KEYS,
     GATE_FLOOR,
     MODIFIER_KEYS,
+    MULTILINE_REASON,
     REPORTED_FOCUS,
     SECURE_FIELD,
     TEXT_VERBS,
@@ -115,6 +116,7 @@ from ..safety.gate import (
     line_act_kinds,
     focused_button,
     has_line_break,
+    is_focus_key,
     leaves_field_at,
     pastes,
     presses_focus,
@@ -603,6 +605,30 @@ TEXT_ROLES = {
 # A client refused a line with `secure_field`: the focus is a password field,
 # or the client could not read it (it fails closed).
 SECURE_FOCUS_REASON = "always asks: credentials: the focused field is a password field, or could not be read"
+# Why a line that lands on something the screen should name is blind
+# (Brain._table_blind): no element table fits the frame, or the one read is
+# older than it.
+TABLE_UNREAD = "the element table for this frame could not be read"
+TABLE_OLDER = "the element table is older than the frame, so what the line lands on is unknown"
+# Focus evidence for common sequences (Brain._with_sequence_evidence). The
+# gate asks, whatever the confirmations setting, for a key line whose target
+# nobody could name; unattended, that ask is never answered and the run
+# dies. Three sequences the brain itself ran are evidence of the target
+# (a closed list, each judged by the gate again with the evidence as what
+# the line lands on): `type` right after Cmd+L in a browser the client
+# still reports as the app keys go to (the address bar), and a plain Return
+# or Space right after the agent typed a query into the app search it
+# opened with Cmd+Space (the result for that query). Cmd+Space itself is a
+# system hotkey, not a Space into an unknown focus (gate.space_hotkey).
+ADDRESS_BAR_EVIDENCE = "the address bar of {app}, focused by press cmd+l just before"
+APP_SEARCH_EVIDENCE = "the app search opened by press cmd+space, with the query {query} typed just before"
+# The asks that evidence answers: the gate named no target, or the decider
+# scored the line with none. Anything named (credentials, a payment, a
+# system item, a close) asks as before.
+UNREAD_ASK_REASONS = frozenset({UNKNOWN_FOCUS, TABLE_UNREAD, TABLE_OLDER, MULTILINE_REASON})
+# Lines that neither type nor move anything: between two lines of a
+# sequence they keep it unbroken.
+SEQUENCE_PASS_VERBS = frozenset({"wait", "say", "note"})
 # Editable text roles a window of the same app can stack over (Brain._probe_back_window).
 EDIT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"}
 BACK_WINDOW_FIELD = (
@@ -2998,6 +3024,11 @@ class Brain:
         # "address" (a browser's address bar), "" (neither). Only a hint:
         # `_opener_seen` decides whether it is open.
         self._in_opener = ""
+        # The last lines that ran, oldest first: (line, the bundle id of the
+        # app its keys went to as planned or reported, when its result came),
+        # for the sequence evidence (_sequence_evidence). A line that failed,
+        # was refused or skipped breaks it; waits and says pass through.
+        self._ran_chain: list[tuple[Command, str | None, float]] = []
         # After a Start-key line on Windows: when it was sent (event-loop time)
         # and the ring's change count before it; the next key line waits for
         # Start (_hold_for_start). None: no hold.
@@ -3693,6 +3724,7 @@ class Brain:
         # (a bare move that failed, a line cut by an interrupt or a replan).
         # Kept out of _turn_not_run, which recover.py reads to judge lines.
         self._turn_unrun = True
+        self._ran_chain.clear()  # the lines before it are no sequence with the lines after
         if moves_focus(cmd):
             self._focus = None
             self._verified_focus = None
@@ -4925,6 +4957,18 @@ class Brain:
         report counts."""
         return None
 
+    def reported_keys_app(self) -> str | None:
+        """The bundle id of the app keys go to as the client last reported
+        it, fresh or not (SessionBrain); None here."""
+        return None
+
+    async def report_after(self, t: float) -> dict | None:
+        """The client's report that came after monotonic time `t` (a line's
+        result), waited for briefly (SessionBrain): the app in front (`app`,
+        `bundle`), the app keys go to (`keys`) and when the app in front
+        last changed (`front_changed_t`). None here and when none comes."""
+        return None
+
     async def _with_reported_app(self, cmd: Command, verdict, frame, context: str, plan: dict | None):
         """The forced unknown-focus ask with no planned app (a line planned
         before this one may have brought another app forward, keeps_app, so
@@ -5095,6 +5139,116 @@ class Brain:
         self._log("fresh_read_verdict", verb=cmd.verb, before=verdict.action, after=out.action, reason=out.reason[:120])
         return out
 
+    # ------------------------------------------- focus evidence for sequences
+    def _note_ran(self, cmd: Command, res: ExecResult, plan: dict | None) -> None:
+        """Keep the last lines that ran for the sequence evidence
+        (`_ran_chain`): a line that ran, with the app its keys went to (as
+        planned, else as the client reports it now) and the time its result
+        came. A line that failed breaks the chain (a refused or skipped one
+        does in _not_run); a wait, say or note passes through."""
+        if cmd.verb in SEQUENCE_PASS_VERBS:
+            return
+        if res.error is not None:
+            self._ran_chain.clear()
+            return
+        app = (plan or {}).get("app") or self.reported_keys_app()
+        self._ran_chain.append((cmd, app if isinstance(app, str) else None, time.monotonic()))
+        del self._ran_chain[:-3]
+
+    def _unread_ask(self, cmd: Command, verdict: Verdict) -> bool:
+        """The ask a line gets because nobody could name what it lands on:
+        the gate's unknown-focus or unread-table reason, the line-break rule
+        on a field nobody named, or a risk score for a line with no target
+        (forced or not). Not one where a read found something (Verdict.other,
+        or the line carries a read), and not a named reason (credentials, a
+        payment, a system item, a close): those ask as before."""
+        if verdict.action != "confirm" or verdict.other or id(cmd) in self._expect_focus:
+            return False
+        reason = verdict.reason.removeprefix("always asks: ")
+        return reason in UNREAD_ASK_REASONS or reason.startswith("risk ")
+
+    async def _sequence_evidence(self, cmd: Command) -> str:
+        """What `cmd` lands on, in words, from the lines the brain itself
+        just ran (`_ran_chain`), or "". A closed list of two sequences:
+
+        - `type` right after `press cmd+l` (Control+L off macOS) that ran in
+          a browser (the app its keys went to, as planned or as the client
+          reported it then), when the client's report after the Cmd+L names
+          that same browser as the app keys go to and no other app came
+          forward since: the address bar (ADDRESS_BAR_EVIDENCE). A typed Tab
+          or Escape leaves the bar: no evidence.
+        - a plain Return or Space right after `press cmd+space` then `type`
+          of a one-line query, with the app search still what has the keys
+          (`_in_opener`): the search's result for that query
+          (APP_SEARCH_EVIDENCE). A query with a line break already opened
+          what it found: no evidence.
+
+        Nothing with a key held, and never for element lines (they carry
+        their element). Fails closed: any error is no evidence."""
+        try:
+            return await self._sequence_check(cmd)
+        except Exception:
+            return ""
+
+    async def _sequence_check(self, cmd: Command) -> str:
+        v, a = cmd.verb, cmd.args
+        chain = self._ran_chain
+        if not chain or self.gate.held or v not in ("type", "press"):
+            return ""
+        platform = resolve_platform(self.cfg.platform)
+        last, last_app, last_t = chain[-1]
+        if v == "type":
+            bar = {"cmd", "l"} if platform == "macos" else {"control", "l"}
+            if last.verb != "press" or chord_keys(last.args["keys"]) != bar or leaves_field_at(a["text"]) >= 0:
+                return ""
+            if not isinstance(last_app, str) or not _gate.floor_bar_browser(last_app):
+                return ""
+            report = await self.report_after(last_t)
+            if not isinstance(report, dict):
+                return ""
+            front = report.get("keys") or report.get("bundle")
+            if not isinstance(front, str) or front.casefold() != last_app.casefold():
+                return ""
+            if float(report.get("front_changed_t") or 0.0) > last_t:
+                return ""  # another app came forward after the Cmd+L
+            return ADDRESS_BAR_EVIDENCE.format(app=last_app)
+        if platform != "macos" or len(chain) < 2 or chord_keys(a["keys"]) not in ({"return"}, {"space"}):
+            return ""
+        opener = chain[-2][0]
+        if opener.verb != "press" or chord_keys(opener.args["keys"]) != {"cmd", "space"} or last.verb != "type":
+            return ""
+        query = last.args["text"]
+        if not query.strip() or has_line_break(query) or leaves_field_at(query) >= 0 or self._in_opener != "app":
+            return ""
+        return APP_SEARCH_EVIDENCE.format(query=quote(query[:80]))
+
+    async def _with_sequence_evidence(self, cmd: Command, verdict: Verdict, frame, context: str, plan: dict | None):
+        """A line that asks because nobody could name what it lands on
+        (_unread_ask), once the lines the brain itself just ran say what it
+        lands on (_sequence_evidence): the gate judges the line again with
+        that as its target and no blind read, every rule included (a typed
+        secret, a Tab in the text, a risky query word all ask as before),
+        and the new verdict stands. The first score was made with no target
+        at all, so it is not kept over the new one. Unchanged without a
+        plan or evidence."""
+        if plan is None or not self._unread_ask(cmd, verdict):
+            return verdict
+        evidence = await self._sequence_evidence(cmd)
+        if not evidence or self._stopping():
+            return verdict
+        again = await self.gate.assess(cmd, frame, context, **{**plan, "blind": "", "under": evidence})
+        if again.action == "allow" and not again.reason:
+            again = replace(again, reason=evidence)
+        self._log(
+            "sequence_evidence",
+            verb=cmd.verb,
+            before=verdict.action,
+            forced=verdict.force,
+            after=again.action,
+            reason=again.reason[:120],
+        )
+        return again
+
     def needs_focus(self, cmd: Command) -> bool:
         """The gate reads keyboard focus for this line (_plan's focus
         targets): Space or Return (or a chord that submits like it, as
@@ -5102,8 +5256,7 @@ class Brain:
         v, a = cmd.verb, cmd.args
         held = self._planned_held
         if v == "press":
-            keys = set(a["keys"])
-            return bool(keys & FOCUS_KEYS) or pastes(keys) or presses_return(cmd, held)
+            return is_focus_key(cmd) or pastes(set(a["keys"])) or presses_return(cmd, held)
         if v == "hold":
             return a.get("key") in FOCUS_KEYS or presses_return(cmd, held)
         return v in ("type", "el_type") and any(c in a["text"] for c in " \n\r")
@@ -5177,11 +5330,10 @@ class Brain:
         # (`offscreen`): "Card number" up the page makes "Expiry date" ask.
         screen = [*self.table.elements.values(), *self.table.offscreen] if self.table is not None else []
         out: list[dict | None] = []
-        focus_key = (
-            (v == "press" and bool(set(a["keys"]) & FOCUS_KEYS))
-            or (v == "hold" and a.get("key") in FOCUS_KEYS)
-            or presses_return(cmd, held)  # Control+M, J or O submit like Return
-        )
+        # Space or Return pressed or held (a Space hotkey such as Cmd+Space
+        # presses nothing: gate.is_focus_key), or Control+M, J or O, which
+        # submit like Return.
+        focus_key = is_focus_key(cmd) or presses_return(cmd, held)
         if v in ("press", "hold", "type", "el_type"):
             self._focus_at[id(cmd)] = self._focused()
         if v in ("click", "double") and "x" in a:
@@ -5620,9 +5772,9 @@ class Brain:
         """Why this turn's table cannot name what a pixel line lands on, or
         "": none fits the frame, or it was read for an older frame."""
         if self.table is None:
-            return "the element table for this frame could not be read"
+            return TABLE_UNREAD
         if self._table_for is not None and self.table.frame_seq < self._table_for:
-            return "the element table is older than the frame, so what the line lands on is unknown"
+            return TABLE_OLDER
         return ""
 
     async def _let_go_before_exit(self, why: str) -> None:
@@ -7406,6 +7558,9 @@ class Brain:
             verdict = await self._with_read_focus(cmd, verdict, frame, context, plan)
             # Judged on planned focus alone after a focus-moving line: read it.
             verdict = await self._with_fresh_read(cmd, verdict, frame, context, plan)
+            # Still nobody names the target: the lines just run may (Cmd+L in
+            # a browser, a query typed into the app search).
+            verdict = await self._with_sequence_evidence(cmd, verdict, frame, context, plan)
             if self._stopping() and verdict.action != "deny":
                 # Stopped or interrupted while the gate judged this line (case
                 # real-313: the click before it opened a panel, a replan
@@ -7728,6 +7883,7 @@ class Brain:
                 self._mutation_secure = secure_before or (
                     isinstance(res.observed, dict) and res.observed.get("focus_secure") == "true"
                 )
+        self._note_ran(cmd, res, plan)
         if cmd.verb in MUTATING or cmd.verb in ("move", "release"):
             self.acted.append((cmd, res))
         if cmd.verb in MUTATING or cmd.verb in draw.ALL_DRAW_VERBS:  # for the done check's table proof
@@ -11167,6 +11323,7 @@ class Brain:
         self._stale_noted = False
         if took_over:
             self._in_opener = ""  # the user may have moved focus
+            self._ran_chain.clear()  # and the lines before are no evidence for the lines after
             self.feedback.append("The user interrupted; re-check the screen before acting.")
             # The user acted: the still turns before it no longer count.
             self._still_streak, self._prev_turn_lines = 0, None

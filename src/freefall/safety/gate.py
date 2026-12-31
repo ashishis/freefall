@@ -2450,11 +2450,24 @@ def return_may_send(el: object, app: str | None = None, need_chrome: bool = Fals
     return not editor_text_area(el, app)
 
 
+def space_hotkey(keys: Iterable[str]) -> bool:
+    """Space with Cmd or Control down (Spotlight, the Finder search window,
+    an input source switch, Windows' layout switch): a system hotkey that
+    the system takes before any app, so it types into no field and presses
+    nothing that has focus. Its own line for the gate, like Cmd+Tab (both
+    are safe combos), never a Space into an unknown focus. Option+Space
+    types a non-breaking space, so it still counts as text to the focus."""
+    down = {_unside(k) for k in keys}
+    return "space" in down and bool(down & {"cmd", "control"})
+
+
 def is_focus_key(cmd: Command) -> bool:
     """`press` or `hold` of Space or Return, or a press of a chord that
-    submits like Return (RETURN_CHORDS): it presses whatever has focus."""
+    submits like Return (RETURN_CHORDS): it presses whatever has focus. A
+    Space hotkey (space_hotkey) presses nothing and is not one."""
     if cmd.verb == "press":
-        return bool(set(cmd.args["keys"]) & FOCUS_KEYS) or return_chord(cmd.args["keys"])
+        keys = set(cmd.args["keys"])
+        return (bool(keys & FOCUS_KEYS) and not space_hotkey(keys)) or return_chord(keys)
     return cmd.verb == "hold" and cmd.args.get("key") in FOCUS_KEYS
 
 
@@ -4959,11 +4972,16 @@ class SafetyGate:
         # typing says nothing about its target: then the task decides,
         # so a click that may hit Send or Pay in a send/pay task asks.
         # Space and Return keep the task too even with a known focus:
-        # Return in a compose box sends ("send Bob the report").
+        # Return in a compose box sends ("send Bob the report"). Unless
+        # `under` names in words where the key lands (the brain's sequence
+        # evidence, loop.py _sequence_evidence: the app search with the query
+        # the agent itself typed): then that place and the action decide, as
+        # a named element does for a click.
         # A text-only decider cannot see a pixel target either (it scored
         # `click 812 640` in "reply to Bob" 0.03), so it never scores below this.
         decided = score if answers is not None else None
-        answers = await self.fallback.decide([question], text=text if not what or is_focus_key(cmd) else action)
+        by_task = not what or (is_focus_key(cmd) and not under)
+        answers = await self.fallback.decide([question], text=text if by_task else action)
         backend = backend or "local"
         ms = (time.perf_counter() - t0) * 1000
         a = risk_answer(answers, question.name)
