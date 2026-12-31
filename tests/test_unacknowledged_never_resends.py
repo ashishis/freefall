@@ -18,7 +18,6 @@ Offline: a fake session, a synthetic frame, `s.request` stubbed. No client.
 
 import asyncio
 from contextlib import asynccontextmanager
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -27,10 +26,12 @@ from freefall.brain import loop
 from freefall.commands import parse_line
 from freefall.config import Config
 from freefall.live.agent import act_failed
-from freefall.safety.gate import AX_FOCUS_FAILED, Verdict
+from freefall.safety.gate import AX_FOCUS_FAILED, SafetyGate, Verdict
 from freefall.server.dispatch import RECOVERY_HINTS, WireGate, recoverable
 from freefall.server.session import Session
 from freefall.types import Frame
+
+from brain_host import as_brain_host
 
 UNKNOWN = "sent, no acknowledgement: it may have run"
 # Read this way so the file runs against the old brain too: the no-resend
@@ -137,17 +138,23 @@ def test_the_planner_and_the_stop_reason_say_it_may_have_run():
     assert any("may have run" in line and "Check the screen" in line for line in brain.feedback)
 
 
-def test_a_confirmation_ended_by_a_disconnect_is_a_no():
+def test_a_confirmation_ended_by_a_disconnect_is_a_no(monkeypatch):
     # close() answers every pending wait with None; for a confirmation that
     # must read as "not approved", never as a yes.
+    as_brain_host(monkeypatch, "macos")
+
     async def run():
         s = Session(Config(provider="fake", decider="fake"), ws=object())
         s.emit = AsyncMock()
         s.label = AsyncMock()
         s.cmd_id = "c_000000000001"
-        gate = SimpleNamespace(s=s, held=set())
+        # The gate as the server builds it, less its decider: ask reads its
+        # rules (closes, since the --confirm yes fence) and its hands-off policy.
+        gate = object.__new__(WireGate)
+        gate.s = s
+        SafetyGate.__init__(gate, None, platform="macos")
         cmd = parse_line("click 10 10", width=64, height=40)
-        asked = asyncio.create_task(WireGate.ask(gate, cmd, Verdict("confirm", "target is button")))
+        asked = asyncio.create_task(gate.ask(cmd, Verdict("confirm", "target is button")))
         await asyncio.sleep(0.05)
         assert s.pending, "the confirmation is waiting"
         await s.close()
