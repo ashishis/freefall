@@ -188,6 +188,8 @@ _CWD_CONFIG_REFUSED = frozenset(
         # pick (safety/egress.py).
         "allowed_providers",
         "allowed_deciders",
+        # Which confirmations a hands-off run skips (safety/handsoff.py).
+        "hands_off_allowlist",
         "risk_check",
         "risk_threshold",
         "risk_timeout_s",
@@ -379,6 +381,12 @@ class Config:
     # model ("openrouter") allows any model of that vendor.
     allowed_providers: list[str] = field(default_factory=list)
     allowed_deciders: list[str] = field(default_factory=list)
+    # Hands-off mode (safety/handsoff.py): the allowlist of confirmations
+    # that run without asking, read only when a run asks for the mode
+    # (`run --hands-off`, session.create `hands_off`). "" is
+    # ~/.config/freefall/allowlist.toml. A config file in the working
+    # directory cannot set it: a cloned repo must not point it at its own.
+    hands_off_allowlist: str = ""
     # Drive mode (real mouse and keyboard) for clients other than the app
     # that started this brain. Off: their drive_consent is ignored. The app
     # that started the brain sets it per session (public #958).

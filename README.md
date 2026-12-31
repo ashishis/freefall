@@ -383,6 +383,7 @@ For scripts and CI there is a headless client with the same stack and no UI:
 ```bash
 app/build/freefall-client doctor           # permissions, displays, keyboard layout
 app/build/freefall-client connect --brain ws://127.0.0.1:8765 --mode background --target-app FixtureApp
+app/build/freefall-client connect --mode background --target-app Notes --hands-off   # the brain applies your allowlist (Safety)
 ```
 
 Swift tests run offline (no capture, no microphone, no posted input; one test starts the brain from `.venv` on a free local port when it exists):
@@ -587,6 +588,22 @@ Freefall acts for you and stays out of your way, and you can always stop it:
 
 - **Background by default in the app.** It acts in your apps while your pointer stays put. Dry-run (plans, posts nothing) and Drive (real mouse and keyboard, its own opt-in in Settings) are one click away. The command line stays dry-run unless you pass `--live` and confirm.
 - **Asks only before what you cannot undo.** Sending a message or email, deleting, purchases and payments, and entering credentials ask first, and so do quitting an app and closing a window or tab. Settings > Safety turns these confirmations off; logins, signatures and payments still always ask, and so do the keyboard shortcuts that quit an app or close a window or tab (Cmd+Q and Cmd+W; on Windows and Linux Alt+F4, Ctrl+F4, Ctrl+W and Ctrl+Q). The always-ask rule for logins, signatures and payments shipped in v0.3.1 (23 Dec 2026).
+- **Hands-off mode (opt-in, per run).** For unattended runs in apps you trust: `freefall run --live --hands-off`, or `freefall-client connect --hands-off`. It turns on only when your allowlist file `~/.config/freefall/allowlist.toml` (or the `hands_off_allowlist` setting of your user config) is present and well formed; a missing or malformed file leaves the mode off and the banner says why. A confirmation a rule names then runs without asking and is logged loudly with the rule id (brain log, terminal, and the step's safety reason). What can never be allowlisted, whatever a rule says: credentials, payments, signatures, lock and sleep, quitting an app or closing a window or tab (Cmd+Q, Cmd+W), the delete and send key combos, typed line breaks, a line with a risk word the two classes do not name, and anything the risk decider scores high-risk. A rule that names one of those makes the whole file invalid. Each rule names an app (bundle id or name), the action classes it allows (`send`, `delete`, `other`) and, optionally, a `title` pattern (matched against the focused window or dialog text the client reports) or a `domain` (the host in the browser's own address bar, read by its accessibility identifier in Safari and Firefox; a page cannot imitate it, and in other browsers a `domain` rule simply asks). The app is the one the line is delivered to as the client reports it; when that is unknown or the reports disagree, the confirmation is asked:
+
+  ```toml
+  version = 1
+
+  [[rule]]
+  id = "notes-send"
+  app = "com.apple.Notes"
+  actions = ["send"]
+
+  [[rule]]
+  id = "github-comments"
+  app = "Safari"
+  actions = ["send"]
+  domain = "github.com"
+  ```
 - **Esc twice stops everything.** Press it twice within one second; held keys are released. `--live` refuses to start if it cannot listen for this.
 - **Your input wins.** In the CLI and in the app's Drive and Dry-run modes, moving the mouse or typing stops the agent. In Background mode you keep working in other apps while it acts, and Esc twice still stops it. With a gamepad, head pointer or other assistive pointer, set Settings > Safety > Pointer tolerance to Assistive: pointer drift no longer counts as taking over, while a deliberate move, a click or a key still does.
 - **Passwords stay out.** Password and secure field values are never read or sent. The Mac app and the Windows and Linux X11 clients black out the visible part of password manager desktop apps (1Password, Bitwarden, KeePassXC, Dashlane, LastPass, Proton Pass, Keychain Access and the system password windows) in the frames they send, unless you turn that off. Browser extension popups and Linux Wayland are not covered.

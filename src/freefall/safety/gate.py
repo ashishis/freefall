@@ -3631,6 +3631,9 @@ class Verdict:
     # shown in the terminal prompt so the yes is for that window. Set only
     # for a line bound to its planned window; "" keeps the prompt as it was.
     into: str = ""
+    # Hands-off mode (safety/handsoff.py): the id of the allowlist rule that
+    # let this confirmation run without asking; "" when a person answered.
+    hands_off: str = ""
 
 
 # The longest window title the prompt shows (titles can hold private text).
@@ -6416,7 +6419,7 @@ class SafetyGate:
                 except Exception:
                     ok = False
             if ok:
-                v.action, v.reason = "allow", v.reason + " (confirmed by user)"
+                v.action, v.reason = "allow", v.reason + confirmed_by(v)
                 v.confirmed = True
             else:
                 v.action, v.reason = "deny", v.reason + " (not confirmed)"
@@ -6437,6 +6440,14 @@ class SafetyGate:
                     self.held.discard(cmd.args["key"])
             self.track_line(cmd)
         return v
+
+
+def confirmed_by(v: Verdict) -> str:
+    """What finalize appends to the reason of a confirmation answered yes:
+    the hands-off rule that answered (safety/handsoff.py), else the person.
+    The wire gate (server/dispatch.py) puts the same in the reason of
+    computer.safety.finished, which it sends before the gate finishes."""
+    return f" (hands-off: rule {v.hands_off})" if v.hands_off else " (confirmed by user)"
 
 
 def confirm_prompt(cmd: Command, verdict: Verdict) -> str:

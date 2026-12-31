@@ -49,7 +49,18 @@ from ..redact import redact
 from ..typed_text import scrub as scrub_typed
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
-from ..safety.gate import FLOOR_UNASKED_NOTE, MODIFIER_KEYS, TEXT_VERBS, SafetyGate, _unside, always_ask_category, floor_unasked
+from ..safety.gate import (
+    FLOOR_UNASKED_NOTE,
+    MODIFIER_KEYS,
+    TEXT_VERBS,
+    SafetyGate,
+    _unside,
+    always_ask_category,
+    confirmed_by,
+    floor_unasked,
+)
+from ..safety.handsoff import loud as hands_off_log
+from ..safety.handsoff import session_context as hands_off_context
 from ..tasks.routines import Recording
 
 
@@ -228,11 +239,9 @@ class WireGate(SafetyGate):
 
     asked_cmd = None  # the last command the user was asked about
 
-    async def ask(self, cmd, verdict):
-        s = self.s
-        self.asked_cmd = s.cmd_id
-        key = uuid.uuid4().hex
-        await s.label("Waiting for you")
+    def _what(self, cmd, verdict) -> str:
+        """The confirmation as the card and the brain log show it: the line
+        and what it lands on, or the model's own question."""
         # A floor on the target names what the line lands on: `press space
         # (button "Delete selected")`, `press #2 (button "OK" in dialog ...)`.
         target = (
@@ -254,13 +263,47 @@ class WireGate(SafetyGate):
         # asks even with confirmations off.
         if verdict.force and verdict.reason != target and not said:
             what += f" ({verdict.reason})"
+        return what
+
+    def _summary(self, what: str) -> str:
+        """`what` with the keys held now."""
+        return what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else "")
+
+    def hands_off_answers(self, cmd, verdict) -> bool:
+        """True when a rule of the user's allowlist answers this confirmation
+        (safety/handsoff.py, session.create `hands_off`): approved and logged
+        loudly once, in the brain log, for the one app the line is delivered
+        to. Hard exclusions never reach a rule. finalize decides before it
+        sends computer.safety.finished; ask honours that decision."""
+        if verdict.hands_off:
+            return True
+        s = self.s
+        policy = getattr(s, "hands_off", None)
+        if policy is None or not policy.enabled:
+            return False
+        rule = policy.permits(cmd, verdict, self, hands_off_context(s, cmd))
+        if rule is None:
+            return False
+        hands_off_log(policy.approve(rule, verdict, self._summary(self._what(cmd, verdict))))
+        return True
+
+    async def ask(self, cmd, verdict):
+        s = self.s
+        # A hands-off rule answered: the user was not asked, so this is no
+        # `asked_cmd`.
+        if self.hands_off_answers(cmd, verdict):
+            return True
+        self.asked_cmd = s.cmd_id
+        key = uuid.uuid4().hex
+        await s.label("Waiting for you")
+        what = self._what(cmd, verdict)
         approved = await s.request(
             key,
             "confirm.request",
             60,
             confirm_id=key,
             cmd_id=s.cmd_id,
-            summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
+            summary=self._summary(what),
             # Mandatory prompts (including held-key closes) require a human.
             auto_confirm_allowed=not (verdict.force or self.closes(cmd) or always_ask_category(what)),
             countdown_s=60,
@@ -271,12 +314,17 @@ class WireGate(SafetyGate):
     async def finalize(self, cmd, v):
         v = self.in_order_verdict(cmd, v)
         s = self.s
+        outcome, reason = ("block" if v.action == "deny" else v.action), v.reason
+        if v.action == "confirm" and self.live and self.hands_off_answers(cmd, v):
+            # Nobody is asked: the event reads as SafetyGate.finalize will
+            # finish the verdict, naming the rule.
+            outcome, reason = "allow", v.reason + confirmed_by(v)
         await s.emit(
             "computer.safety.finished",
             cmd_id=s.cmd_id,
-            outcome="block" if v.action == "deny" else v.action,
+            outcome=outcome,
             risk=v.risk,
-            reason=v.reason,
+            reason=reason,
         )
         return await super().finalize(cmd, v)
 

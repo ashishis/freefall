@@ -32,6 +32,7 @@ from ..providers import get_provider
 from ..redact import describe_error, error_text, redact, redact_value
 from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
+from ..safety.handsoff import HandsOff
 from ..tasks import TaskStore, queue
 from ..typed_text import remember as remember_typed
 from ..typed_text import scrub as scrub_typed
@@ -554,6 +555,9 @@ class Session:
         # display.
         self.capture_mode = "screen"
         self.confirmations = getattr(cfg, "confirmations", True)
+        # Hands-off mode (safety/handsoff.py): off unless session.create asks
+        # for it and the user's allowlist file loads. WireGate.ask reads it.
+        self.hands_off = HandsOff.off()
         # True when this session presented the owner token of the app that
         # started the brain (Hub.is_owner, public #958). Only the owner may
         # loosen the brain's own settings; others can only tighten them.
@@ -776,6 +780,12 @@ class Session:
         self.platform = platform
         if data.get("app_notes") is False:
             self.app_notes = False
+        # Hands-off mode is per run: asked for here, and on only with the
+        # user's allowlist file (fail closed). The banner goes to the brain
+        # log now and to the client as a `say` after session.created.
+        if data.get("hands_off") is True:
+            self.hands_off = HandsOff.load(self.cfg)
+            log(self.hands_off.notice())
         # The Windows Start menu checks this connection before prompting, and
         # the Windows and Linux clients name the missing key before their
         # consent question and first frame (public #2555). The Mac app has its
@@ -809,6 +819,10 @@ class Session:
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
         await self.emit("computer.label.updated", label=self.status)
+        if self.hands_off.requested:
+            # The banner the client shows and logs: the file and its rule
+            # count, or why the mode stayed off.
+            await self.emit("say", text=self.hands_off.notice())
         # Answered: the app starts its screen capture now, and the task path
         # loads meanwhile, before this session reads its next message.
         load_task_modules()

@@ -1068,6 +1068,7 @@ async def _run_async(args, cfg: Config) -> int:
     from .providers._http import aclose_all
     from .safety import KillSwitch, SafetyGate, terminal_confirm
     from .safety.acting import held
+    from .safety.handsoff import HandsOff, front_context
     from .tasks import Task, TaskStore, queue
     from .telemetry import Telemetry
 
@@ -1079,6 +1080,11 @@ async def _run_async(args, cfg: Config) -> int:
     out(f"freefall {__version__} | mode={mode} | session {tele.session_id}")
     if notice := gate_profile_notice(cfg):
         out(notice)
+    # Hands-off mode (safety/handsoff.py): only when this run asked for it,
+    # and off with the reason when the allowlist file cannot be used.
+    hands_off = HandsOff.load(cfg, requested=bool(getattr(args, "hands_off", False)))
+    if hands_off.requested:
+        out(hands_off.notice())
 
     provider = get_provider(cfg.provider, cfg)
     for note in cfg.kept_local:
@@ -1135,8 +1141,17 @@ async def _run_async(args, cfg: Config) -> int:
     )
     capturer.start()
 
+    tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
+    from .act.ax import element_chain
+    from .act.focus import make_front_app
+
+    # Keyboard lines after a terminal confirmation go back to the target app
+    # first (issue #236), and hands-off rules match the app in front. Live
+    # only: dry-run never asks.
+    front_app = make_front_app() if live else None
+
     def new_gate() -> SafetyGate:
-        return SafetyGate(
+        gate = SafetyGate(
             decider,
             threshold=cfg.risk_threshold,
             timeout_s=cfg.risk_timeout_s,
@@ -1147,10 +1162,11 @@ async def _run_async(args, cfg: Config) -> int:
             fast_path=cfg.risk_fast_path,
             profile=cfg.gate_profile,
         )
-
-    tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
-    from .act.ax import element_chain
-    from .act.focus import make_front_app
+        if hands_off.enabled:
+            # A matching line is approved and announced; every other
+            # confirmation still goes to the terminal prompt.
+            gate.confirm = hands_off.confirm_for(gate, terminal_confirm, lambda: front_context(front_app), out)
+        return gate
 
     # Per-step verify defaults to on for this Mac only (the env or file can set it).
     read_back = read_back_flags(cfg, "macos" if sys.platform == "darwin" else None)
@@ -1173,9 +1189,7 @@ async def _run_async(args, cfg: Config) -> int:
             printer=out,
             cursor=cursor_position,
             ax_chain=None if sys.platform == "win32" else element_chain,
-            # Keyboard lines after a terminal confirmation go back to the target
-            # app first (issue #236). Live only: dry-run never asks.
-            front_app=make_front_app() if live else None,
+            front_app=front_app,
             config=BrainConfig(
                 max_turns=cfg.turns_for("drive" if live else "dry-run"),
                 max_seconds=cfg.max_seconds,
@@ -1810,6 +1824,14 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--no-tap", action="store_true", help="disable the input monitor (dry-run only on Windows)")
     r.add_argument(
         "--no-confirm", action="store_true", help="never ask before sending, deleting, paying or entering credentials"
+    )
+    r.add_argument(
+        "--hands-off",
+        action="store_true",
+        help="hands-off mode: the confirmations your allowlist (~/.config/freefall/allowlist.toml, or "
+        "hands_off_allowlist) names for the app in front run without asking and are logged with their rule id; "
+        "a missing or malformed allowlist leaves the mode off; credentials, payments, signatures, quit and "
+        "close, delete and send shortcuts, line breaks and high-risk scores still ask",
     )
     r.add_argument("--quiet", action="store_true", help="hide mapped OS events")
     r.set_defaults(func=cmd_run)
