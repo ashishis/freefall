@@ -32,12 +32,15 @@ the element table lists for an element line, the app key lines go to
 (client.state keys_bundle) for a key line, the front app for a pointer line
 in Drive. When the reports disagree or the destination is unknown, no rule
 matches and the confirmation is asked. The domain comes from the browser's
-own address bar only, found by its exact accessibility identifier (Safari,
-Firefox; a web page can label a field "Address and search bar" but cannot
-give it the browser chrome's identifier), exactly one such element in a
+own address bar only: an element with the bar's exact accessibility
+identifier (Safari, Firefox) that the client marked as browser chrome
+(`chrome_ui`, gate.chrome_marked: a web page can label a field "Address and
+search bar" or give it that DOM id, but not the client's marker), in the
+element table of the app the line goes to, exactly one such element in a
 table the client did not truncate, and every host found must be in the
 rule's domain. Chromium browsers name their address bar without an
-identifier, so a `domain` rule never matches there and asks.
+identifier, and the Windows and Linux clients send no chrome marker, so a
+`domain` rule never matches there and asks.
 
 What a rule can never allowlist (`refusal`), however it reads:
 
@@ -46,12 +49,14 @@ What a rule can never allowlist (`refusal`), however it reads:
   permission prompts, a target nobody could read, a second send;
 - the always-confirm rules: the delete and send key combos, Cmd+Q and Cmd+W
   and the other quit and close shortcuts, typed text with a line break, the
-  shell-text and agent asks (SafetyGate.rule_check, SafetyGate.closes);
+  shell-text and agent asks, on the line itself or on the whole line typed
+  before a Return (SafetyGate.rule_check, line_check and closes);
 - a line or target that names credentials, a signature or a payment
   (always_ask_category);
 - a confirmation the model asked for in its own words, or the task-level
   send confirmation;
-- a line the risk decider scored at HIGH_RISK or above (normalized);
+- a line the risk decider scored at HIGH_RISK or above (normalized), or
+  could not score at all (UNSCORED_REASONS);
 - a line with a risk word the two allowlist classes do not name (a
   transfer, an unsubscribe, sharing personal data): the gate's own lists
   know more verbs than this file does, so those keep asking.
@@ -129,6 +134,9 @@ NEVER_ALLOWLISTED = frozenset(
 # with it a send or delete is never hands-off; a hosted decider's routine
 # send in an allowlisted app can be.
 HIGH_RISK = 0.9
+# Confirmations the decider could not score (SafetyGate.check): with no
+# score there is no "not high-risk", so a rule never answers them.
+UNSCORED_REASONS = ("no usable risk score", "a key or mouse button is held (fast path withdrawn)")
 HANDS_OFF_MARK = "HANDS-OFF"
 # What every banner and refusal names as still asking.
 STILL_ASKS = (
@@ -342,7 +350,7 @@ def refusal(cmd: Command, verdict: Verdict, gate: SafetyGate, text: str | None =
     from ..brain.loop import TASK_COMMIT_ASK
     from ..brain.say_turn import SAID_CONFIRM
     from ..decide.local import risky
-    from .gate import always_ask_category
+    from .gate import always_ask_category, split_name
 
     if verdict.reason.startswith((SAID_CONFIRM, TASK_COMMIT_ASK)):
         return "the model asked for it"
@@ -351,32 +359,53 @@ def refusal(cmd: Command, verdict: Verdict, gate: SafetyGate, text: str | None =
     rule = gate.rule_check(cmd)
     if rule is not None:
         return rule.reason
+    # A Return runs the whole line typed before it, split over lines: the
+    # deny and agent rules on that line, a line too long to check, or one
+    # the gate could not follow (SafetyGate.line_check; reads only).
+    line = gate.line_check(cmd)
+    if line is not None:
+        return line.reason
     if text is None:
         text = confirmation_text(cmd, verdict)
     if category := always_ask_category(text):
         return f"names {category}"
+    if verdict.reason.startswith(UNSCORED_REASONS):
+        return "the risk is unknown"
     if verdict.risk is not None and verdict.risk >= HIGH_RISK:
         return f"risk score {verdict.risk:.2f} is high-risk"
-    if risky(text) and action_classes(text) == frozenset({"other"}):
+    if risky(_DELETE.sub(" ", _SEND.sub(" ", split_name(text)))):
+        # A risk word beside or beyond the two classes' own words (a
+        # transfer next to a submit, an unsubscribe next to a remove): the
+        # gate's lists know more verbs than this file does, so those ask.
         return "a risk word the allowlist has no class for"
     return ""
 
 
 def page_hosts(table: object) -> list[str]:
     """The host in the browser's own address bar of an element table, as a
-    one-item list, else []. Only an element with the address bar's exact
-    accessibility identifier counts (the gate's ADDRESS_BAR_IDS: Safari and
-    Firefox), never its accessible name: a page can label one of its own
-    fields "Address and search bar", but a chrome identifier is not a web
-    attribute. Exactly one such element, in a table the client did not
-    truncate; two of them, none, or a truncated table give [], and a domain
-    rule then asks."""
-    from .gate import ADDRESS_BAR_IDS
+    one-item list, else []. Only a single-line field with the address bar's
+    exact accessibility identifier (the gate's ADDRESS_BAR_IDS: Safari and
+    Firefox) that the client marked as browser chrome (`chrome_ui`,
+    gate.chrome_marked) counts, never a name: a page can label one of its
+    own fields "Address and search bar", and in Firefox a page field's DOM
+    id is its identifier too, but the marker is the client's (its parents
+    reach the window with no web area). Clients that send no marker
+    (Windows, Linux today) give none. Exactly one such element, in a table
+    the client did not truncate; two of them, none, or a truncated table
+    give [], and a domain rule then asks."""
+    from .gate import ADDRESS_BAR_IDS, SINGLE_LINE_ROLES
 
     rows = getattr(table, "elements", None)
     if not isinstance(rows, dict) or getattr(table, "truncated", False):
         return []
-    bars = [el for el in rows.values() if isinstance(el, dict) and str(el.get("id") or "").lower() in ADDRESS_BAR_IDS]
+    bars = [
+        el
+        for el in rows.values()
+        if isinstance(el, dict)
+        and str(el.get("role") or "") in SINGLE_LINE_ROLES
+        and el.get("chrome_ui") is True
+        and str(el.get("id") or "").lower() in ADDRESS_BAR_IDS
+    ]
     if len(bars) != 1:
         return []
     value = bars[0].get("value")
@@ -455,7 +484,7 @@ def session_context(session: object, cmd: Command) -> Context:
     to (destination_apps), the focused element's title and the dialog text
     around it when that focus was read in the same app (client.state
     ax_focus), and the host of the browser's own address bar in the newest
-    element table (page_hosts)."""
+    element table, when that table is the destination app's (page_hosts)."""
     apps = destination_apps(session, cmd)
     state = getattr(session, "state", None)
     state = state if isinstance(state, dict) else {}
@@ -465,8 +494,10 @@ def session_context(session: object, cmd: Command) -> Context:
         bundle = _text_or_none(focus.get("bundle"))
         if bundle is None or bundle.lower() in apps:
             titles += [focus.get("title"), focus.get("context")]
+    # Another app's page says nothing about where this line goes.
     table = getattr(getattr(session, "elements", None), "latest", None)
-    hosts = page_hosts(table) if table is not None and apps else []
+    table_app = _text_or_none(getattr(table, "app", None)) if table is not None else None
+    hosts = page_hosts(table) if table_app is not None and table_app.lower() in apps else []
     return Context(apps, tuple(t for t in titles if isinstance(t, str) and t.strip()), tuple(hosts))
 
 

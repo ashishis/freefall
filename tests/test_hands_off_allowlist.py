@@ -227,16 +227,30 @@ def with_table(s: _Session, t) -> _Session:
     return s
 
 
-SAFARI_BAR = {"role": "AXTextField", "id": "web_browser_address_and_search_field", "value": "https://github.com/x"}
-FIREFOX_BAR = {"role": "AXTextField", "id": "urlbar-input", "value": "docs.example.org/x"}
+# The browsers' own address bars: the bar's identifier on an element the
+# Mac client marked as browser chrome (chrome_ui).
+SAFARI_BAR = {
+    "role": "AXTextField",
+    "id": "web_browser_address_and_search_field",
+    "value": "https://github.com/x",
+    "chrome_ui": True,
+}
+FIREFOX_BAR = {"role": "AXTextField", "id": "urlbar-input", "value": "docs.example.org/x", "chrome_ui": True}
 # A page's own field, labelled like Chrome's omnibox: never evidence.
 SPOOFED_BAR = {"role": "AXTextField", "title": "Address and search bar", "value": "https://github.com/trending"}
+# A page's own field with Firefox's bar id (a DOM id is its identifier in
+# Firefox) and no chrome marker: never evidence either.
+PAGE_URLBAR = {"role": "AXTextField", "id": "urlbar-input", "value": "https://github.com/x"}
 
 
 def test_page_hosts_come_from_the_browsers_own_address_bar_only():
     assert page_hosts(table("Safari", SAFARI_BAR)) == ["github.com"]
     assert page_hosts(table("Firefox", FIREFOX_BAR)) == ["docs.example.org"]
     assert page_hosts(table("Chrome", SPOOFED_BAR)) == []  # a name a page can imitate: nothing
+    assert page_hosts(table("Firefox", PAGE_URLBAR)) == []  # the bar's id without the client's chrome marker
+    assert page_hosts(table("Firefox", FIREFOX_BAR, PAGE_URLBAR)) == ["docs.example.org"]  # the real bar only
+    assert page_hosts(table("Safari", {**SAFARI_BAR, "chrome_ui": "yes"})) == []
+    assert page_hosts(table("Safari", {**SAFARI_BAR, "role": "AXTextArea"})) == []  # not a single-line field
     assert page_hosts(table("Safari", SAFARI_BAR, SPOOFED_BAR)) == ["github.com"]
     assert page_hosts(table("Safari", SAFARI_BAR, FIREFOX_BAR)) == []  # two bars: nothing
     assert page_hosts(table("Safari", SAFARI_BAR, truncated=True)) == []  # the real bar may be missing
@@ -290,6 +304,9 @@ def test_the_session_context_reads_the_destination_focus_and_address_bar():
     away = {**state, "ax_focus": {**focus, "bundle": "x.y"}}
     elsewhere = with_table(_Session(state=away, target_app="Safari"), table("Safari"))
     assert session_context(elsewhere, CLICK).titles == ()
+    # Another app's element table says nothing about this line's page.
+    other_app = with_table(_Session(state=state, target_app="Safari"), table("Firefox", FIREFOX_BAR))
+    assert session_context(other_app, CLICK).hosts == ()
     # No destination: no titles or hosts either.
     assert session_context(_Session(), CLICK) == Context.of([])
 
@@ -354,8 +371,14 @@ def test_a_non_matching_action_still_asks(tmp_path, monkeypatch):
         ("click 100 200", Verdict("confirm", 'target is button "Send"', HIGH_RISK), "high-risk"),
         ("click 100 200", Verdict("confirm", SAID_CONFIRM + "Send this reply?"), "the model asked"),
         ("click 100 200", Verdict("confirm", "This task will send a message again", 0.75), "the model asked"),
-        # A risk word of the gate's own lists that neither allowlist class names.
+        # A risk word of the gate's own lists that neither allowlist class names,
+        # alone or beside a class word.
         ('type "resend it"', Verdict("confirm", "risky", 0.75), "risk word"),
+        ("click 100 200", Verdict("confirm", 'target is button "Submit transfer"', 0.75), "risk word"),
+        ("click 100 200", Verdict("confirm", 'target is button "Remove and unsubscribe"', 0.75), "risk word"),
+        # No score at all: there is no "not high-risk" to go on.
+        ("click 100 200", Verdict("confirm", "no usable risk score: hosted"), "risk is unknown"),
+        ("click 100 200", Verdict("confirm", "a key or mouse button is held (fast path withdrawn)"), "risk is unknown"),
     ],
 )
 def test_a_hard_exclusion_asks_even_when_a_rule_matches(tmp_path, monkeypatch, line, verdict, why):
@@ -370,6 +393,23 @@ def test_a_hard_exclusion_asks_even_when_a_rule_matches(tmp_path, monkeypatch, l
     fine = Verdict("confirm", 'target is button "Send"', 0.75)
     assert refusal(CLICK, fine, gate) == ""
     assert s.hands_off.permits(CLICK, fine, gate, session_context(s, CLICK)) is not None
+
+
+def test_a_return_after_a_typed_line_the_gate_could_not_check_asks(tmp_path, monkeypatch):
+    # The Return runs the whole line typed before it (SafetyGate.line_check):
+    # too long to check, or recalled or edited with keys the gate cannot follow.
+    as_brain_host(monkeypatch, "macos")
+    s = notes_session(policy(tmp_path, EVERYTHING))
+    gate = wire_gate(s)
+    enter = parse_line("press return")
+    gate.typed_overflow = True
+    assert "too long to check" in refusal(enter, Verdict("confirm", "x", 0.1), gate)
+    v = Verdict("confirm", "x", 0.1)
+    assert run(gate.ask(enter, v)) is False and len(s.requests) == 1 and v.hands_off == ""
+    gate.typed_overflow, gate.typed_unknown = False, True
+    assert "cannot follow" in refusal(enter, Verdict("confirm", "x", 0.1), gate)
+    gate.typed_unknown = False
+    assert refusal(enter, Verdict("confirm", "x", 0.1), gate) == ""
 
 
 def test_a_held_close_chord_asks(tmp_path, monkeypatch):

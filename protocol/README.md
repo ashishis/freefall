@@ -75,7 +75,8 @@ on one side and not here fails the tests.
   and its rule count. A confirmation a rule names (the app the line is
   delivered to, from `target_app`, the element table's `app`, `keys_bundle` or
   the front app in Drive; its action class; optionally a focus title pattern
-  or the host of the browser's own address bar, by identifier) then runs with
+  or the host of the browser's own address bar, by identifier on an element the
+  client marks as browser chrome) then runs with
   no `confirm.request`, logged loudly in the brain log and marked
   `hands-off: rule <id>` in `computer.safety.finished`. An unknown or
   disputed destination asks.
