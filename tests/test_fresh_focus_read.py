@@ -120,6 +120,20 @@ def test_two_plain_confirms_keep_both_reasons(monkeypatch):
     assert fresh(g, "press return", first, QUICK, **PLAN).other == READ
 
 
+def test_a_confirm_kept_over_the_reads_allow_records_what_it_found(monkeypatch):
+    # The first verdict asked; the read says allow, which never stands over
+    # a confirm: the confirm is kept, with the read element in `other`.
+    g = gate()
+    confirm = Verdict("confirm", 'target is button "Send"', 0.7)
+
+    async def lax(*a, **kw):
+        return Verdict("allow", "x", 0.0)
+
+    monkeypatch.setattr(g, "assess", lax)
+    out = fresh(g, "press return", confirm, QUICK, **PLAN)
+    assert out.action == "confirm" and out.risk == 0.7 and out.other == READ
+
+
 def test_an_escalating_read_records_what_it_found(monkeypatch):
     # An allow the read turns into a confirm carries the read element too.
     g = gate()

@@ -6253,7 +6253,8 @@ class SafetyGate:
             if again.reason and again.reason != v.reason:
                 found += f"; {again.reason}"
             return replace(v, risk=risk, other=found)
-        return replace(v, risk=risk)
+        # A confirm kept over the read's allow still carries what the read found.
+        return replace(v, risk=risk, other=found) if v.action == "confirm" else replace(v, risk=risk)
 
     async def check(self, cmd: Command, frame: Frame | None = None, context: str = "") -> Verdict:
         return await self.finalize(cmd, await self.assess(cmd, frame, context))
