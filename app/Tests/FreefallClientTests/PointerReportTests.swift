@@ -54,6 +54,7 @@ private final class PointerFixtureApp: NSRunningApplication, @unchecked Sendable
         let s = ClientSession(config: cfg)
         let app: NSRunningApplication = PointerFixtureApp()
         s.appForAX = { _, _ in app }
+        s.frontmostApp = { app }
         s.readFocusNow = { _ in ("AXOutline", "list view", "", nil) }
         s.readFocusContainer = { _ in nil }
         s.focusReadTrusted = { true }

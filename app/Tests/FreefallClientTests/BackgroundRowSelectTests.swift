@@ -14,6 +14,7 @@ import Testing
         ex.resolveOpen = { _ in .app(path: "/tmp/FixtureApp.app") }
         ex.performOpen = { _, _ in nil }
         ex.runningPID = { _ in 42 }
+        ex.topPID = { _ in nil }  // no real window under the click: the opened app (lastPID) is the target
         _ = ex.execute(.open(target: "FixtureApp"), mapping: nil)  // route the click to the stub pid
         poster.clear()
         return (ex, poster)

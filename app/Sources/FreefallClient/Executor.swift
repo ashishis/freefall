@@ -576,7 +576,7 @@ public final class Executor {
 
     /// Runs on the executor's queue: a key line may wait here for the app.
     public func targetPID(at point: CGPoint?) -> pid_t? {
-        if targetApp == nil, let p = point, let pid = Apps.pidAt(p, excluding: [ownPID]) { return pid }
+        if targetApp == nil, let p = point, let pid = topPID(p) { return pid }
         switch keysTarget() {
         case .app(let pid): return pid
         case .none: return nil
