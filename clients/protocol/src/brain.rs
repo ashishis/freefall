@@ -65,6 +65,11 @@ pub struct SessionCreate {
     pub platform: Option<Platform>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_notes: Option<bool>,
+    /// true: this run asks for hands-off mode (the Python brain's allowlist
+    /// of confirmations that run without asking, safety/handsoff.py). This
+    /// brain accepts it and keeps asking for everything. Absent: off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hands_off: Option<bool>,
     /// The app that started the brain proves its owner token with a fresh
     /// nonce and HMAC-SHA256(token, "freefall owner app\n" + nonce); the
     /// token itself never crosses the socket.

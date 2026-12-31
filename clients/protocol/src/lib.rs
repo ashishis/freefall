@@ -210,6 +210,11 @@ pub struct SessionCreate {
     pub capabilities: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drive_consent: Option<bool>,
+    /// true: this run asks for hands-off mode (the brain's allowlist of
+    /// confirmations that run without asking; the brain decides and says
+    /// so in a `say`). Absent: off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hands_off: Option<bool>,
     /// macos, windows or linux; absent: the brain assumes its own OS.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
