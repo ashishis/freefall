@@ -214,8 +214,10 @@ import Testing
         var info = AXElementInfo(role: "AXButton", title: "Send", x: 880, y: 490, w: 40, h: 20)
         info.n = 1
         // launchd's pid: not the app commands go to, so dry-run refuses it
-        // before any AX read.
-        s.executor.frontmostPID = { 42 }
+        // before any AX read. A dry-run line runs in the session's dry-run
+        // executor (`simulation`, ClientSession.backend(for:)), so that is the
+        // one whose frontmost app the stub replaces; `executor` never sees it.
+        s.simulation.frontmostPID = { 42 }
         let snap = ElementSnapshot(role: "AXButton", name: "Send", frame: [880, 490, 40, 20], enabled: true, pid: 1)
         let table = s.tables.add([ElementEntry(info: info, actionable: true, snapshot: snap, ref: AXNode.application(pid: 1))])
         var done: [(out: ExecOutcome, flying: Bool)] = []
