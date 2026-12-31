@@ -23,10 +23,13 @@ The file::
 A confirmation the gate would ask for runs without asking when one rule
 names the app the line goes to, every action class the line has, and, when
 the rule has them, the title and the domain. A key line's keys go to the
-focused element the client reports (ax_focus): its title and the dialog
-text around it read with the line, for the classes and the exclusions, and
-so does what a fresh focus read found (Verdict.other), classed on its own:
-a rule must cover every class either reading has. Every such line is logged
+focused element, as the brain trusts the client's report of it
+(SessionBrain.client_focus: of the app keys go to, read after the last line
+that moved focus; the raw report is never read, a stale one would name the
+window before): its title and the dialog text around it read with the
+line, for the classes and the exclusions, and so does what a fresh focus
+read found (Verdict.other), classed on its own: a rule must cover every
+class either reading has. Every such line is logged
 loudly, marked HANDS-OFF with the rule id (the brain log, the terminal, the
 verdict's reason the client gets in computer.safety.finished).
 
@@ -495,21 +498,22 @@ def destination_apps(session: object, cmd: Command) -> frozenset[str]:
     return _ids(front_name, front_bundle) if drive else frozenset()
 
 
-def session_context(session: object, cmd: Command) -> Context:
+def session_context(session: object, cmd: Command, focus: dict | None = None) -> Context:
     """The hands-off context of `cmd` in a wire session: the one app it goes
     to (destination_apps), the focused element's title and the dialog text
-    around it when that focus was read in the same app (client.state
-    ax_focus), and the host of the browser's own address bar in the newest
-    element table, when that table is the destination app's (page_hosts)."""
+    around it, and the host of the browser's own address bar in the newest
+    element table, when that table is the destination app's (page_hosts).
+
+    `focus`: the client's focus report the brain trusts, as the gate's
+    element {role, title?, dialog?} (SessionBrain.client_focus: of the app
+    keys go to, read after the last line that moved focus and after the
+    front app settled); None when there is none or it may be stale, and
+    then there are no titles. The raw client.state report is never read
+    here: a stale one would name the window before."""
     apps = destination_apps(session, cmd)
-    state = getattr(session, "state", None)
-    state = state if isinstance(state, dict) else {}
     titles: list[object] = []
-    focus = state.get("ax_focus")
     if isinstance(focus, dict) and apps:
-        bundle = _text_or_none(focus.get("bundle"))
-        if bundle is None or bundle.lower() in apps:
-            titles += [focus.get("title"), focus.get("context")]
+        titles += [focus.get("title"), focus.get("dialog")]
     # Another app's page says nothing about where this line goes.
     table = getattr(getattr(session, "elements", None), "latest", None)
     table_app = _text_or_none(getattr(table, "app", None)) if table is not None else None

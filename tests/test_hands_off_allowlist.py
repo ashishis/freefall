@@ -24,7 +24,7 @@ import freefall.config as config
 from freefall.brain.say_turn import SAID_CONFIRM
 from freefall.commands import Command, parse_line
 from freefall.config import CWD_CONFIG_UNTRUSTED, Config
-from freefall.safety.gate import SafetyGate, Verdict
+from freefall.safety.gate import SafetyGate, Verdict, read_found
 from freefall.safety.handsoff import (
     DEFAULT_ALLOWLIST,
     HIGH_RISK,
@@ -294,22 +294,22 @@ def test_the_destination_is_the_one_app_the_line_goes_to():
 
 
 def test_the_session_context_reads_the_destination_focus_and_address_bar():
-    focus = {"role": "AXButton", "title": "Comment", "context": "Pull request #12", "bundle": "com.apple.Safari"}
-    state = {"frontmost_app": "Safari", "frontmost_bundle": "com.apple.Safari", "ax_focus": focus}
+    # The focus is the report the brain trusts (SessionBrain.client_focus),
+    # passed in as the gate's element; the raw client.state report is never
+    # read (it may name the window before).
+    focus = {"role": "AXButton", "title": "Comment", "dialog": "Pull request #12"}
+    state = {"frontmost_app": "Safari", "frontmost_bundle": "com.apple.Safari", "ax_focus": {"title": "Stale"}}
     s = with_table(_Session(state=state, target_app="Safari"), table("Safari", SAFARI_BAR))
-    ctx = session_context(s, CLICK)
+    ctx = session_context(s, CLICK, focus)
     assert ctx.apps == {"safari", "com.apple.safari"}
     assert ctx.titles == ("Comment", "Pull request #12")
     assert ctx.hosts == ("github.com",)
-    # A focus read in another app says nothing about this line's window.
-    away = {**state, "ax_focus": {**focus, "bundle": "x.y"}}
-    elsewhere = with_table(_Session(state=away, target_app="Safari"), table("Safari"))
-    assert session_context(elsewhere, CLICK).titles == ()
+    assert session_context(s, CLICK).titles == ()  # no trusted read: no titles
     # Another app's element table says nothing about this line's page.
     other_app = with_table(_Session(state=state, target_app="Safari"), table("Firefox", FIREFOX_BAR))
-    assert session_context(other_app, CLICK).hosts == ()
+    assert session_context(other_app, CLICK, focus).hosts == ()
     # No destination: no titles or hosts either.
-    assert session_context(_Session(), CLICK) == Context.of([])
+    assert session_context(_Session(), CLICK, focus) == Context.of([])
 
 
 # ------------------------------------------------------------------ the gate
@@ -446,37 +446,64 @@ def test_a_fresh_read_that_found_another_class_asks_a_single_class_rule(tmp_path
     # send-only rule does not cover it; a rule that allows "other" does.
     scored = Verdict("confirm", 'target is button "Send"', 0.3, other="risk 0.72 >= 0.5")
     assert s.hands_off.permits(enter, scored, gate, session_context(s, enter)) is None
+    # What the read found, with the dialog around it (gate.read_found): OK in a Delete dialog is a delete.
+    ok = read_found({"role": "AXButton", "title": "OK", "dialog": 'Delete "Report 12"?'})
+    assert ok == 'the focused element is button "OK"; Delete "Report 12"?'
+    in_delete = Verdict("confirm", 'target is button "Send"', 0.3, other=ok)
+    assert s.hands_off.permits(enter, in_delete, gate, session_context(s, enter)) is None
     s_all = notes_session(policy(tmp_path, EVERYTHING))
     assert s_all.hands_off.permits(enter, scored, wire_gate(s_all), session_context(s_all, enter)) is not None
 
 
 def test_a_return_reads_the_focused_element_for_its_class(tmp_path, monkeypatch):
     # A Return goes to the focused element. A decider score names no target
-    # ("risk 0.72 >= 0.5"); the client's focus report does: a send-only rule
+    # ("risk 0.72 >= 0.5"); the trusted focus report does: a send-only rule
     # does not cover a Return on a Delete button, one that allows deletes
     # does, and the exclusions read the focus too (a Pay now button asks).
     as_brain_host(monkeypatch, "macos")
     enter = parse_line("press return")
     score = Verdict("confirm", "risk 0.72 >= 0.5", 0.72)
 
-    def focused(rules: str, title: str) -> _Session:
+    def permitted(rules: str, title: str, cmd=enter, verdict=score):
         s = notes_session(policy(tmp_path, rules))
-        s.state["ax_focus"] = {"role": "AXButton", "title": title, "bundle": "com.apple.Notes"}
-        return s
+        focus = {"role": "AXButton", "title": title}
+        assert session_context(s, enter, focus).titles == (title,)
+        return s.hands_off.permits(cmd, verdict, wire_gate(s), session_context(s, cmd, focus))
 
-    s = focused(NOTES, "Delete")
-    assert session_context(s, enter).titles == ("Delete",)
-    assert s.hands_off.permits(enter, score, wire_gate(s), session_context(s, enter)) is None
-    s = focused(EVERYTHING, "Delete")
-    assert s.hands_off.permits(enter, score, wire_gate(s), session_context(s, enter)) is not None
-    s = focused(EVERYTHING, "Pay now")
-    assert s.hands_off.permits(enter, score, wire_gate(s), session_context(s, enter)) is None
-    s = focused(EVERYTHING, "Share my contacts")
-    assert s.hands_off.permits(enter, score, wire_gate(s), session_context(s, enter)) is None
+    assert permitted(NOTES, "Delete") is None
+    assert permitted(EVERYTHING, "Delete") is not None
+    assert permitted(EVERYTHING, "Pay now") is None
+    assert permitted(EVERYTHING, "Share my contacts") is None
+    # The dialog around the focus counts: OK in a Delete dialog is a delete.
+    s = notes_session(policy(tmp_path, NOTES))
+    ok = {"role": "AXButton", "title": "OK", "dialog": 'Delete "Report 12"? This cannot be undone.'}
+    assert s.hands_off.permits(enter, score, wire_gate(s), session_context(s, enter, ok)) is None
     # A pointer line's target is not the focused element: its own reading stands.
-    s = focused(NOTES, "Delete")
     send = Verdict("confirm", 'target is button "Send"', 0.5)
-    assert s.hands_off.permits(CLICK, send, wire_gate(s), session_context(s, CLICK)) is not None
+    assert permitted(NOTES, "Delete", cmd=CLICK, verdict=send) is not None
+
+
+def test_the_wire_gate_reads_the_focus_the_brain_trusts(tmp_path, monkeypatch):
+    # WireGate.hands_off_answers asks the brain for the focus it trusts
+    # (SessionBrain.client_focus sets WireGate.trusted_focus): a Delete
+    # button under the Return asks a send-only rule; without a trusted read
+    # the Return is an "other", which notes-send lacks; the raw client.state
+    # report is never read.
+    as_brain_host(monkeypatch, "macos")
+    enter = parse_line("press return")
+    s = notes_session(policy(tmp_path, NOTES))
+    s.state["ax_focus"] = {"role": "AXButton", "title": "Send", "bundle": "com.apple.Notes"}
+    gate = wire_gate(s)
+    assert gate.trusted_focus is None
+    gate.trusted_focus = lambda: {"role": "AXButton", "title": "Delete"}
+    assert run(gate.ask(enter, Verdict("confirm", "risk 0.72 >= 0.5", 0.72))) is False and len(s.requests) == 1
+    gate.trusted_focus = lambda: None
+    assert run(gate.ask(enter, Verdict("confirm", "risk 0.72 >= 0.5", 0.72))) is False and len(s.requests) == 2
+    everything = notes_session(policy(tmp_path, EVERYTHING))
+    gate = wire_gate(everything)
+    gate.trusted_focus = lambda: {"role": "AXButton", "title": "OK", "dialog": 'Delete "Report 12"?'}
+    v = Verdict("confirm", "risk 0.72 >= 0.5", 0.72)
+    assert run(gate.ask(enter, v)) is True and v.hands_off == "notes-all" and everything.requests == []
 
 
 def test_a_plain_share_post_or_upload_is_a_send_a_rule_may_allow(tmp_path, monkeypatch):

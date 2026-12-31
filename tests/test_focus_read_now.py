@@ -234,6 +234,20 @@ UNKNOWN = Verdict("confirm", UNKNOWN_FOCUS, 0.0)
 FORCED = Verdict("confirm", f"always asks: {UNKNOWN_FOCUS}", 0.0, force=True)
 
 
+def test_the_read_element_is_recorded_for_the_hands_off_check(monkeypatch):
+    # A confirm after the read carries what the read found (gate.read_found:
+    # the element and the dialog around it) in Verdict.other.
+    g = gate()
+
+    async def confirm(*a, **kw):
+        return Verdict("confirm", "risk 0.72 >= 0.6", 0.72)
+
+    monkeypatch.setattr(g, "assess", confirm)
+    ok = dict(role="AXButton", title="OK", dialog='Delete "Report 12"?')
+    out = recheck(g, "press return", UNKNOWN, ok)
+    assert out.action == "confirm" and out.other == 'the focused element is button "OK"; Delete "Report 12"?'
+
+
 def test_only_unknown_focus_asks_are_rechecked():
     g = gate()
     for v in (Verdict("confirm", "risk 0.90 >= 0.6", 0.9), Verdict("deny", "x"), Verdict("allow")):

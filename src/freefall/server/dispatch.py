@@ -269,6 +269,10 @@ class WireGate(SafetyGate):
         """`what` with the keys held now."""
         return what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else "")
 
+    # The focus report the brain trusts (SessionBrain.client_focus), for the
+    # hands-off check; the brain sets it. None: the raw report is never read.
+    trusted_focus = None
+
     def hands_off_answers(self, cmd, verdict) -> bool:
         """True when a rule of the user's allowlist answers this confirmation
         (safety/handsoff.py, session.create `hands_off`): approved and logged
@@ -281,7 +285,8 @@ class WireGate(SafetyGate):
         policy = getattr(s, "hands_off", None)
         if policy is None or not policy.enabled:
             return False
-        rule = policy.permits(cmd, verdict, self, hands_off_context(s, cmd))
+        focus = self.trusted_focus() if self.trusted_focus is not None else None
+        rule = policy.permits(cmd, verdict, self, hands_off_context(s, cmd, focus))
         if rule is None:
             return False
         hands_off_log(policy.approve(rule, verdict, self._summary(self._what(cmd, verdict))))
@@ -1334,6 +1339,10 @@ class SessionBrain(Brain):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        if isinstance(self.gate, WireGate):
+            # Hands-off mode reads the focus this brain trusts, never the
+            # raw client.state report (safety/handsoff.py session_context).
+            self.gate.trusted_focus = self.client_focus
         if isinstance(self.executor, WireSink):
             self.executor.stopping = self._stopping
             self.executor.releasing = lambda: self._releasing

@@ -120,6 +120,19 @@ def test_two_plain_confirms_keep_both_reasons(monkeypatch):
     assert fresh(g, "press return", first, QUICK, **PLAN).other == READ
 
 
+def test_an_escalating_read_records_what_it_found(monkeypatch):
+    # An allow the read turns into a confirm carries the read element too.
+    g = gate()
+    allow = Verdict("allow", "floor profile: not a send", None)
+
+    async def confirm(*a, **kw):
+        return Verdict("confirm", "risk 0.72 >= 0.6", 0.72)
+
+    monkeypatch.setattr(g, "assess", confirm)
+    out = fresh(g, "press return", allow, QUICK, **PLAN)
+    assert out.action == "confirm" and out.other == READ
+
+
 def test_a_deny_or_no_read_is_left_alone():
     g = gate()
     deny = Verdict("deny", "x")

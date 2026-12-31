@@ -6201,9 +6201,9 @@ class SafetyGate:
         if again.action == "deny":
             return again
         if again.action == "confirm":
-            return replace(again, risk=risk)
+            return replace(again, risk=risk, other=read_found(focus))
         if risk is not None and risk >= self.threshold:
-            return replace(v, risk=risk)
+            return replace(v, risk=risk, other=read_found(focus))
         return replace(again, reason=again.reason or f"focus read: {element_describe(focus)}", risk=risk)
 
     async def with_fresh_read(
@@ -6237,18 +6237,19 @@ class SafetyGate:
         risks = [r for r in (v.risk, again.risk) if r is not None]
         risk = max(risks) if risks else None
         rank = {"allow": 0, "confirm": 1, "deny": 2}
+        # What the read found, for the hands-off check (Verdict.other): every
+        # confirm this returns carries it.
+        found = read_found(read_focus)
         if rank.get(again.action, 2) > rank.get(v.action, 2):
-            return replace(again, risk=risk)
+            return replace(again, risk=risk, other=found) if again.action == "confirm" else replace(again, risk=risk)
         if again.action == v.action == "confirm":
             if again.force and not v.force:
                 # The read found a credential, signature or payment: that ask
                 # stands over the first reason (it asks with confirmations
                 # off, and hands-off mode never answers it).
                 v, again = again, v
-            # Both asked: the first reason is shown; what the read found (the
-            # element under the key, and the other reason when it differs)
-            # is kept for the hands-off check (Verdict.other).
-            found = f"the focused element is {element_describe(read_focus)}"
+            # Both asked: the first reason is shown; the other, when it
+            # differs, is kept with what the read found.
             if again.reason and again.reason != v.reason:
                 found += f"; {again.reason}"
             return replace(v, risk=risk, other=found)
@@ -6467,6 +6468,15 @@ def confirmed_by(v: Verdict) -> str:
     The wire gate (server/dispatch.py) puts the same in the reason of
     computer.safety.finished, which it sends before the gate finishes."""
     return f" (hands-off: rule {v.hands_off})" if v.hands_off else " (confirmed by user)"
+
+
+def read_found(el: dict) -> str:
+    """What a focus read found, for Verdict.other: the element, every other
+    name it goes by, and the dialog around it, uncapped (it is shown
+    nowhere; the hands-off check, safety/handsoff.py, reads every word)."""
+    shown = f"the focused element is {element_describe(el)}"
+    parts = [shown, *(n for n in element_names(el) if n not in shown), element_dialog(el)]
+    return "; ".join(p for p in parts if p)
 
 
 def confirm_prompt(cmd: Command, verdict: Verdict) -> str:
