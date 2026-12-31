@@ -134,6 +134,10 @@ public struct SessionCreate: Codable, Equatable, Sendable {
     /// Windows PC would plan Windows shortcuts and check Windows key combos
     /// for this Mac (Cmd+Delete would not ask).
     public var platform: String?
+    /// true: this run asks for hands-off mode, the brain's allowlist of
+    /// confirmations that run without asking. The brain decides (it needs
+    /// the user's allowlist file) and says so in a `say`. nil: off.
+    public var hands_off: Bool?
 
     public init(client: String = Freefall.clientName, displays: [DisplayInfo], mode: InputMode, inputBackend: String, targetApp: String? = nil,
                 capture: CaptureMode = .defaultMode, confirmations: Bool = true,

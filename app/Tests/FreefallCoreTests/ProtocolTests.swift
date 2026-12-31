@@ -32,6 +32,20 @@ import Testing
         }
     }
 
+    /// Hands-off mode is per run: session.create carries `hands_off` only
+    /// when the run asked for it, never by default.
+    @Test func sessionCreateCarriesHandsOffOnlyWhenAsked() throws {
+        let d = DisplayInfo(id: 1, widthPt: 100, heightPt: 100, scale: 2, originX: 0, originY: 0)
+        var create = SessionCreate(displays: [d], mode: .background, inputBackend: "ax+pid")
+        var text = try String(decoding: JSONEncoder().encode(create), as: UTF8.self)
+        #expect(!text.contains("hands_off"))
+        create.hands_off = true
+        text = try String(decoding: JSONEncoder().encode(create), as: UTF8.self)
+        #expect(text.contains("\"hands_off\":true"))
+        let back = try JSONDecoder().decode(SessionCreate.self, from: Data(text.utf8))
+        #expect(back.hands_off == true)
+    }
+
     @Test func decodeBrainCommands() throws {
         let text = """
         {"type":"computer.commands","id":"evt_1","session":"s_1","ts":12.5,

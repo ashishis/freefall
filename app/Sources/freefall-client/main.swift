@@ -5,7 +5,7 @@ import FreefallCore
 // freefall-client: headless Freefall client. Same stack as the app, no menu-bar UI.
 //
 //   freefall-client connect [--brain URL] [--mode background|dry-run|drive|guide] [--target-app NAME] [--capture screen|app]
-//               [--confirmations on|off] [--fps 4] [--text "task"] [--overlay] [--drive-consent] [--once SECONDS]
+//               [--confirmations on|off] [--hands-off] [--fps 4] [--text "task"] [--overlay] [--drive-consent] [--once SECONDS]
 //               [--tts system|openai|off]
 //               [--live [--live-provider gemini-live:gemini-4-live] [--speak]]
 //   freefall-client act [--mode ...] [--target-app NAME] LINE...      run lines locally (no brain)
@@ -27,7 +27,7 @@ struct Args {
 
     init(_ argv: [String]) {
         var i = 0
-        let flagNames: Set<String> = ["overlay", "drive-consent", "json", "no-capture", "help", "no-ax", "sheet", "in-app-frame", "full-display", "live", "speak", "rect"]
+        let flagNames: Set<String> = ["overlay", "drive-consent", "json", "no-capture", "help", "no-ax", "sheet", "in-app-frame", "full-display", "live", "speak", "rect", "hands-off"]
         while i < argv.count {
             let a = argv[i]
             if a.hasPrefix("--") {

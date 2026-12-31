@@ -42,6 +42,12 @@ enum Connect {
                 FileHandle.standardError.write(Data("WARNING: headless auto-confirm is ON\n".utf8))
             }
         }
+        // Hands-off mode is the brain's: it needs the user's allowlist file
+        // and answers in a `say` (the file and its rule count, or why it is off).
+        cfg.handsOff = args.flags.contains("hands-off")
+        if cfg.handsOff {
+            FileHandle.standardError.write(Data("WARNING: hands-off mode requested; the brain says whether its allowlist turned it on\n".utf8))
+        }
         cfg.flyToTargets = args.flags.contains("overlay")
         if let i = args.options["interrupt-on-input"] { cfg.interruptOnUserInput = (i == "yes") }
         if let t = args.options["pointer-tolerance"] {

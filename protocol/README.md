@@ -66,6 +66,22 @@ on one side and not here fails the tests.
   Missing eligibility or any missing opt-in leaves the request to time out.
   Mandatory prompts, including credentials, payments, signatures and Cmd+Q/W,
   always require a human.
+- Hands-off mode is off by default and per run: `session.create` asks for it
+  with `hands_off: true` (`freefall-client connect --hands-off`), and the brain
+  turns it on only when the user's allowlist file
+  (`~/.config/freefall/allowlist.toml`, or the `hands_off_allowlist` setting of
+  the user config) is present and well formed; a malformed file keeps it off.
+  The brain says which in a `say` right after `session.created`, naming the file
+  and its rule count. A confirmation a rule names (the app the line is
+  delivered to, from `target_app`, the element table's `app`, `keys_bundle` or
+  the front app in Drive; its action class; optionally a focus title pattern
+  or the host of the browser's own address bar, by identifier) then runs with
+  no `confirm.request`, logged loudly in the brain log and marked
+  `hands-off: rule <id>` in `computer.safety.finished`. An unknown or
+  disputed destination asks.
+  The mandatory prompts above, lock and sleep, the delete and send key combos,
+  typed line breaks, and a high-risk score can never be allowlisted
+  (`src/freefall/safety/handsoff.py`).
 - The brain listens on loopback only unless the user opts into a remote brain.
 
 ## Saved routines

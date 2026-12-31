@@ -155,6 +155,7 @@
         "confirmations": {"type": "boolean"},
         "platform": {"enum": ["macos", "windows", "linux"], "description": "The keyboard the planner writes for: ctrl shortcuts on windows and linux, cmd on macos. Absent: the brain assumes its own OS."},
         "app_notes": {"type": "boolean"},
+        "hands_off": {"type": "boolean", "description": "true: this run asks for hands-off mode. The brain turns it on only when the user's allowlist file (~/.config/freefall/allowlist.toml, or the hands_off_allowlist setting) is present and well formed, says so in a `say` after session.created (the file and its rule count, or why it stayed off), then runs the confirmations a rule names for the app a line goes to without a confirm.request and names the rule in computer.safety.finished's reason. Credentials, payments, signatures, lock and sleep, quit and close shortcuts, the delete and send key combos, typed line breaks and high-risk scores always ask. Absent or false: off."},
         "owner_nonce": {"type": "string", "pattern": "^[A-Za-z0-9]{32,128}$", "description": "Fresh per session, from the app that started the brain only."},
         "owner_proof": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "hex HMAC-SHA256(owner token, \"freefall owner app\\n\" + owner_nonce). The token itself is never sent."}
       },

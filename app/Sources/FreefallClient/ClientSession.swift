@@ -31,6 +31,10 @@ public struct SessionConfig {
     public var captureEnabled = true
     /// Without an overlay (freefall-client), confirmations are answered by this policy.
     public var headlessConfirmation = HeadlessConfirmation(flag: nil)
+    /// Ask the brain for hands-off mode (session.create `hands_off`): the
+    /// confirmations the user's allowlist file names run without asking.
+    /// The brain decides and says so; off by default.
+    public var handsOff = false
     public var staleMs: Double = 1500
     /// The companion flies to each pointer or element action. It flies
     /// alongside the action: the action never waits for it to land.
@@ -523,6 +527,7 @@ public final class ClientSession {
         var data = (try? JSONValue.from(create)) ?? [:]
         if case .object(var o) = data {
             o["drive_consent"] = .bool(config.driveConsent)
+            if config.handsOff { o["hands_off"] = .bool(true) }
             if let token = config.ownerToken {
                 // Prove the token without sending it, and ask the brain to prove it too.
                 let nonce = BrainLaunch.newOwnerToken()
