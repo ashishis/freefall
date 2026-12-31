@@ -3631,8 +3631,8 @@ class Verdict:
     # shown in the terminal prompt so the yes is for that window. Set only
     # for a line bound to its planned window; "" keeps the prompt as it was.
     into: str = ""
-    # Another verdict's reason this one absorbed (with_fresh_read): the fresh
-    # focus read's, when it asked too, for a different reason. Shown nowhere;
+    # What a fresh focus read found when it asked too (with_fresh_read): the
+    # element under the key, and its reason when that differs. Shown nowhere;
     # hands-off mode (safety/handsoff.py) reads it with `reason`, so every
     # class and exclusion of both is weighed.
     other: str = ""
@@ -6245,10 +6245,13 @@ class SafetyGate:
                 # stands over the first reason (it asks with confirmations
                 # off, and hands-off mode never answers it).
                 v, again = again, v
+            # Both asked: the first reason is shown; what the read found (the
+            # element under the key, and the other reason when it differs)
+            # is kept for the hands-off check (Verdict.other).
+            found = f"the focused element is {element_describe(read_focus)}"
             if again.reason and again.reason != v.reason:
-                # Both asked, for different reasons: the first is shown, the
-                # other kept for the hands-off check (Verdict.other).
-                return replace(v, risk=risk, other=again.reason)
+                found += f"; {again.reason}"
+            return replace(v, risk=risk, other=found)
         return replace(v, risk=risk)
 
     async def check(self, cmd: Command, frame: Frame | None = None, context: str = "") -> Verdict:

@@ -91,12 +91,17 @@ def test_a_forced_ask_from_the_read_stands_over_a_plain_confirm(monkeypatch):
     monkeypatch.setattr(g, "assess", plain_read)
     out = fresh(g, "press return", forced, QUICK, **PLAN)
     assert out.force and out.reason == "always asks: credentials" and out.risk == 0.3
-    assert out.other == "the focused element is button"
+    assert out.other == f"{READ}; the focused element is button"
+
+
+# What a read of QUICK found, as with_fresh_read records it in Verdict.other.
+READ = 'the focused element is textfield "New Quick Event"'
 
 
 def test_two_plain_confirms_keep_both_reasons(monkeypatch):
     # The plan judged a send; the read found a Delete button: the first
-    # reason is shown, the read's kept in `other` for the hands-off check.
+    # reason is shown, what the read found (its element, and its reason
+    # when that differs) kept in `other` for the hands-off check.
     g = gate()
     first = Verdict("confirm", 'target is button "Send"', 0.2)
 
@@ -106,13 +111,13 @@ def test_two_plain_confirms_keep_both_reasons(monkeypatch):
     monkeypatch.setattr(g, "assess", delete)
     out = fresh(g, "press return", first, QUICK, **PLAN)
     assert out.action == "confirm" and out.reason == 'target is button "Send"' and out.risk == 0.3
-    assert out.other == 'target is button "Delete"' and not out.force
+    assert out.other == f'{READ}; target is button "Delete"' and not out.force
 
     async def same(*a, **kw):
         return Verdict("confirm", 'target is button "Send"', 0.1)
 
     monkeypatch.setattr(g, "assess", same)
-    assert fresh(g, "press return", first, QUICK, **PLAN).other == ""
+    assert fresh(g, "press return", first, QUICK, **PLAN).other == READ
 
 
 def test_a_deny_or_no_read_is_left_alone():

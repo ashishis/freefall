@@ -22,7 +22,11 @@ The file::
 
 A confirmation the gate would ask for runs without asking when one rule
 names the app the line goes to, every action class the line has, and, when
-the rule has them, the title and the domain. Every such line is logged
+the rule has them, the title and the domain. A key line's keys go to the
+focused element the client reports (ax_focus): its title and the dialog
+text around it read with the line, for the classes and the exclusions, and
+so does what a fresh focus read found (Verdict.other), classed on its own:
+a rule must cover every class either reading has. Every such line is logged
 loudly, marked HANDS-OFF with the rule id (the brain log, the terminal, the
 verdict's reason the client gets in computer.safety.finished).
 
@@ -375,7 +379,7 @@ def refusal(cmd: Command, verdict: Verdict, gate: SafetyGate, text: str | None =
         # "Share my contacts", "Upload your photos", shareContacts: a send by
         # another name (decide/local.py), whatever class word starts it.
         return "hands over personal data"
-    if verdict.reason.startswith(UNSCORED_REASONS) or verdict.other.startswith(UNSCORED_REASONS):
+    if verdict.reason.startswith(UNSCORED_REASONS) or any(r in verdict.other for r in UNSCORED_REASONS):
         return "the risk is unknown"
     if verdict.risk is not None and verdict.risk >= HIGH_RISK:
         return f"risk score {verdict.risk:.2f} is high-risk"
@@ -442,6 +446,12 @@ def _ids(*parts: str | None) -> frozenset[str]:
 KEY_VERBS = frozenset({"press", "type", "hold", "release"})
 
 
+def keys_line(cmd: Command) -> bool:
+    """`cmd` posts keys: they go to the focused element of the app that has
+    keyboard focus."""
+    return cmd.verb in KEY_VERBS and cmd.args.get("key") != "mouse"
+
+
 def destination_apps(session: object, cmd: Command) -> frozenset[str]:
     """The name and bundle id (lowercase) of the one app `cmd` is delivered
     to, from the client's reports; empty when that app is unknown or the
@@ -478,7 +488,7 @@ def destination_apps(session: object, cmd: Command) -> frozenset[str]:
         if app is None:
             return frozenset()
         return _ids(app, front_bundle if front_name == app else None)
-    if cmd.verb in KEY_VERBS and cmd.args.get("key") != "mouse":
+    if keys_line(cmd):
         if keys_bundle is not None:
             return _ids(keys_bundle, front_name if front_bundle == keys_bundle else None)
         return _ids(front_name, front_bundle) if drive else frozenset()
@@ -571,13 +581,23 @@ class HandsOff:
 
     def permits(self, cmd: Command, verdict: Verdict, gate: SafetyGate, context: Context) -> Rule | None:
         """The rule that lets this confirmation run without asking, or None
-        (the mode is off, a hard exclusion applies, or no rule matches)."""
+        (the mode is off, a hard exclusion applies, or no rule matches). A
+        key line's keys go to the focused element: its title and the dialog
+        text around it (context.titles) read with the line, for the
+        exclusions and the classes; a decider score names no target ("risk
+        0.72 >= 0.5"), the focus report does. What a fresh focus read found
+        (Verdict.other) reads the same way and is classed on its own: a rule
+        must cover every class either reading has."""
         if not self.enabled or self.allowlist is None:
             return None
-        text = confirmation_text(cmd, verdict)
-        if refusal(cmd, verdict, gate, text):
+        focus = " ".join(context.titles) if keys_line(cmd) else ""
+        line = f"{describe_command(cmd)} {verdict.reason} {focus}".strip()
+        if refusal(cmd, verdict, gate, f"{line} {verdict.other}".strip()):
             return None
-        return self.allowlist.match(context, action_classes(text))
+        classes = action_classes(line)
+        if verdict.other:
+            classes |= action_classes(f"{describe_command(cmd)} {verdict.other}")
+        return self.allowlist.match(context, classes)
 
     def approve(self, rule: Rule, verdict: Verdict, what: str) -> str:
         """Mark the verdict as hands-off by `rule` and return the loud line."""

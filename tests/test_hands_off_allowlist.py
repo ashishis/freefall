@@ -398,6 +398,16 @@ def test_a_non_matching_action_still_asks(tmp_path, monkeypatch):
             Verdict("confirm", 'target is button "Send"', 0.2, other='target is button "Pay now"'),
             "payment",
         ),
+        (
+            "press return",
+            Verdict(
+                "confirm",
+                'target is button "Send"',
+                0.2,
+                other='the focused element is button "Send"; no usable risk score: x',
+            ),
+            "risk is unknown",
+        ),
         # No score at all: there is no "not high-risk" to go on.
         ("click 100 200", Verdict("confirm", "no usable risk score: hosted"), "risk is unknown"),
         ("click 100 200", Verdict("confirm", "a key or mouse button is held (fast path withdrawn)"), "risk is unknown"),
@@ -432,6 +442,41 @@ def test_a_fresh_read_that_found_another_class_asks_a_single_class_rule(tmp_path
     assert run(gate.ask(enter, merged)) is False and len(s.requests) == 1
     alone = Verdict("confirm", 'target is button "Send"', 0.3)
     assert s.hands_off.permits(enter, alone, gate, session_context(s, enter)) is not None
+    # A read's reason with no class word is its own class ("other"): a
+    # send-only rule does not cover it; a rule that allows "other" does.
+    scored = Verdict("confirm", 'target is button "Send"', 0.3, other="risk 0.72 >= 0.5")
+    assert s.hands_off.permits(enter, scored, gate, session_context(s, enter)) is None
+    s_all = notes_session(policy(tmp_path, EVERYTHING))
+    assert s_all.hands_off.permits(enter, scored, wire_gate(s_all), session_context(s_all, enter)) is not None
+
+
+def test_a_return_reads_the_focused_element_for_its_class(tmp_path, monkeypatch):
+    # A Return goes to the focused element. A decider score names no target
+    # ("risk 0.72 >= 0.5"); the client's focus report does: a send-only rule
+    # does not cover a Return on a Delete button, one that allows deletes
+    # does, and the exclusions read the focus too (a Pay now button asks).
+    as_brain_host(monkeypatch, "macos")
+    enter = parse_line("press return")
+    score = Verdict("confirm", "risk 0.72 >= 0.5", 0.72)
+
+    def focused(rules: str, title: str) -> _Session:
+        s = notes_session(policy(tmp_path, rules))
+        s.state["ax_focus"] = {"role": "AXButton", "title": title, "bundle": "com.apple.Notes"}
+        return s
+
+    s = focused(NOTES, "Delete")
+    assert session_context(s, enter).titles == ("Delete",)
+    assert s.hands_off.permits(enter, score, wire_gate(s), session_context(s, enter)) is None
+    s = focused(EVERYTHING, "Delete")
+    assert s.hands_off.permits(enter, score, wire_gate(s), session_context(s, enter)) is not None
+    s = focused(EVERYTHING, "Pay now")
+    assert s.hands_off.permits(enter, score, wire_gate(s), session_context(s, enter)) is None
+    s = focused(EVERYTHING, "Share my contacts")
+    assert s.hands_off.permits(enter, score, wire_gate(s), session_context(s, enter)) is None
+    # A pointer line's target is not the focused element: its own reading stands.
+    s = focused(NOTES, "Delete")
+    send = Verdict("confirm", 'target is button "Send"', 0.5)
+    assert s.hands_off.permits(CLICK, send, wire_gate(s), session_context(s, CLICK)) is not None
 
 
 def test_a_plain_share_post_or_upload_is_a_send_a_rule_may_allow(tmp_path, monkeypatch):
