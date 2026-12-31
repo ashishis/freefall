@@ -7,9 +7,9 @@ vouch for are scored on their evidence instead:
 
 (a) `type` right after a verified Cmd+L in a browser, where the client's
     report after the Cmd+L names that same browser: address-bar typing.
-(b) Space with Cmd or Control (Spotlight, the Finder search window) is a
-    system hotkey that types into no field: its own line, like Cmd+Tab,
-    never a Space pressing an unknown focus.
+(b) Cmd+Space (Spotlight) is a system hotkey that types into no field: its
+    own line, like Cmd+Tab, never a Space pressing an unknown focus. Every
+    other Space chord still counts as a press of the focus.
 (c) A plain Return or Space right after the agent's own typing into the app
     search it opened with Cmd+Space: the typed query is the target.
 
@@ -34,7 +34,7 @@ from test_server import client, send
 
 from freefall.commands import parse_line
 from freefall.decide.fake import FakeDecider
-from freefall.safety.gate import UNKNOWN_FOCUS, SafetyGate, is_focus_key, lands_blind, presses_focus
+from freefall.safety.gate import UNKNOWN_FOCUS, SafetyGate, is_focus_key, lands_blind, presses_focus, space_hotkey
 
 SAFARI = "com.apple.Safari"
 FINDER = "com.apple.finder"
@@ -58,14 +58,25 @@ def assess(g, line, context="Task: open Chrome", **plan):
     return g.ordered_verdict(cmd, v)
 
 
-@pytest.mark.parametrize("line", ["press cmd+space", "press control+space", "press cmd+option+space"])
-def test_space_with_cmd_or_control_is_a_hotkey_not_a_focus_press(line):
-    cmd = parse_line(line)
+def test_cmd_space_is_a_hotkey_not_a_focus_press():
+    cmd = parse_line("press cmd+space")
     assert not is_focus_key(cmd) and not presses_focus(cmd) and not lands_blind(cmd)
+    assert space_hotkey(["rightcmd", "space"]) and space_hotkey(["space", "cmd"])
 
 
-@pytest.mark.parametrize("line", ["press space", "press shift+space", "press option+space", "press cmd+return"])
-def test_a_plain_space_and_return_chords_still_press_the_focus(line):
+@pytest.mark.parametrize(
+    "line",
+    [
+        "press space",
+        "press shift+space",
+        "press option+space",  # a non-breaking space into the field
+        "press control+space",  # fail closed: an app may bind it
+        "press cmd+option+space",
+        "press cmd+shift+space",
+        "press cmd+return",
+    ],
+)
+def test_every_other_space_chord_and_return_chords_still_press_the_focus(line):
     cmd = parse_line(line)
     assert is_focus_key(cmd) and presses_focus(cmd) and lands_blind(cmd)
 

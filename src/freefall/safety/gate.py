@@ -2451,14 +2451,15 @@ def return_may_send(el: object, app: str | None = None, need_chrome: bool = Fals
 
 
 def space_hotkey(keys: Iterable[str]) -> bool:
-    """Space with Cmd or Control down (Spotlight, the Finder search window,
-    an input source switch, Windows' layout switch): a system hotkey that
-    the system takes before any app, so it types into no field and presses
-    nothing that has focus. Its own line for the gate, like Cmd+Tab (both
-    are safe combos), never a Space into an unknown focus. Option+Space
-    types a non-breaking space, so it still counts as text to the focus."""
-    down = {_unside(k) for k in keys}
-    return "space" in down and bool(down & {"cmd", "control"})
+    """Exactly Cmd+Space (Spotlight; the Windows and Super keys are `cmd`
+    too: Win+Space switches the keyboard layout, Super+Space the input
+    source or the launcher): the system takes it before any app, so it
+    types into no field and presses nothing that has focus. Its own line
+    for the gate, like Cmd+Tab (both are safe combos), never a Space into an
+    unknown focus. Every other Space chord keeps counting as a press of the
+    focus (fail closed): Option+Space types a non-breaking space, and an app
+    may bind the rest."""
+    return {_unside(k) for k in keys} == {"cmd", "space"}
 
 
 def is_focus_key(cmd: Command) -> bool:

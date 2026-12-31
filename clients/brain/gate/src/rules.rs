@@ -228,13 +228,14 @@ fn subset(combo: &[&str], keys: &BTreeSet<String>) -> bool {
     combo.iter().all(|k| keys.contains(*k))
 }
 
-/// gate.py `space_hotkey`: Space with Cmd or Control down (Spotlight, the
-/// Finder search window, an input source switch) is a system hotkey that
-/// types into no field and presses nothing that has focus: its own line,
-/// like Cmd+Tab, never a Space into an unknown focus.
+/// gate.py `space_hotkey`: exactly Cmd+Space (Win+Space, Super+Space), which
+/// the system takes before any app: it types into no field and presses
+/// nothing that has focus, so it is its own line, like Cmd+Tab, never a
+/// Space into an unknown focus. Every other Space chord still presses the
+/// focus (fail closed).
 pub fn space_hotkey<'a>(keys: impl IntoIterator<Item = &'a str>) -> bool {
     let down: BTreeSet<String> = keys.into_iter().map(unside).collect();
-    down.contains("space") && (down.contains("cmd") || down.contains("control"))
+    down.len() == 2 && down.contains("space") && down.contains("cmd")
 }
 
 /// `press` or `hold` of Space or Return: it presses whatever has focus. A
@@ -698,17 +699,20 @@ mod tests {
     }
 
     #[test]
-    fn space_with_cmd_or_control_is_a_hotkey_not_a_focus_key() {
-        for keys in [
-            &["cmd", "space"][..],
-            &["control", "space"],
-            &["cmd", "option", "space"],
-            &["rightcmd", "space"],
-        ] {
+    fn cmd_space_is_a_hotkey_not_a_focus_key() {
+        for keys in [&["cmd", "space"][..], &["space", "cmd"], &["rightcmd", "space"]] {
             assert!(space_hotkey(keys.iter().copied()), "{keys:?}");
             assert!(!is_focus_key(&press(keys)), "{keys:?}");
         }
-        for keys in [&["space"][..], &["shift", "space"], &["option", "space"], &["cmd", "return"]] {
+        for keys in [
+            &["space"][..],
+            &["shift", "space"],
+            &["option", "space"],
+            &["control", "space"],
+            &["cmd", "option", "space"],
+            &["cmd", "shift", "space"],
+            &["cmd", "return"],
+        ] {
             assert!(!space_hotkey(keys.iter().copied()), "{keys:?}");
             assert!(is_focus_key(&press(keys)), "{keys:?}");
         }
