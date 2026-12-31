@@ -7,11 +7,14 @@ vouch for are scored on their evidence instead:
 
 (a) `type` right after a verified Cmd+L in a browser, where the client's
     report after the Cmd+L names that same browser: address-bar typing.
-(b) Cmd+Space (Spotlight) is a system hotkey that types into no field: its
-    own line, like Cmd+Tab, never a Space pressing an unknown focus. Every
-    other Space chord still counts as a press of the focus.
+(b) Exactly Cmd+Space (Spotlight) is a system hotkey that types into no
+    field: its own line, like Cmd+Tab, never a Space pressing an unknown
+    focus. Every other Space chord, a key held by an earlier line included,
+    still counts as a press of the focus.
 (c) A plain Return or Space right after the agent's own typing into the app
-    search it opened with Cmd+Space: the typed query is the target.
+    search it opened with Cmd+Space, while the brain can see that search
+    is open (Spotlight in front, or a search field with focus): the typed
+    query is the target.
 
 What does not change: a password field the client reports still forces,
 an unreadable focus outside the three classes still forces, and the
@@ -62,6 +65,38 @@ def test_cmd_space_is_a_hotkey_not_a_focus_press():
     cmd = parse_line("press cmd+space")
     assert not is_focus_key(cmd) and not presses_focus(cmd) and not lands_blind(cmd)
     assert space_hotkey(["rightcmd", "space"]) and space_hotkey(["space", "cmd"])
+
+
+# A key an earlier line holds (`hold option`, then `press cmd+space`) is part
+# of the chord: Option+Cmd+Space, Control+Cmd+Space and the rest are no
+# system hotkey the gate can vouch for, so they press whatever has focus.
+HELD = [["control"], ["option"], ["shift"], ["option", "shift"], ["delete"]]
+
+
+@pytest.mark.parametrize("held", HELD, ids="+".join)
+def test_cmd_space_with_another_key_held_is_a_press_of_the_focus(held):
+    cmd = parse_line("press cmd+space")
+    assert is_focus_key(cmd, held) and presses_focus(cmd, held) and lands_blind(cmd, held)
+    assert not space_hotkey(["cmd", "space", *held])
+
+
+@pytest.mark.parametrize("held", HELD, ids="+".join)
+def test_cmd_space_with_another_key_held_and_unknown_focus_still_forces(held):
+    v = assess(gate(), "press cmd+space", blind=UNKNOWN_FOCUS, app=None, held=held)
+    assert v.action == "confirm" and v.force, v
+    # Nobody named the focus. A held Delete asks by the delete rule first, forced the same.
+    assert UNKNOWN_FOCUS in v.reason or v.reason.startswith("deletes:"), v
+
+
+@pytest.mark.parametrize("held", [[], ["cmd"], ["mouse"]], ids=["nothing held", "cmd held", "mouse button held"])
+def test_exactly_cmd_space_with_no_other_key_held_is_the_hotkey(held):
+    """The keys down are exactly Cmd and Space: nothing held, or Cmd itself
+    held by the line before. The mouse button is no key of the chord (the
+    gate's chords never count it, SafetyGate.held_keys)."""
+    cmd = parse_line("press cmd+space")
+    assert not is_focus_key(cmd, held) and not presses_focus(cmd, held) and not lands_blind(cmd, held)
+    v = assess(gate(), "press cmd+space", blind=UNKNOWN_FOCUS, app=None, held=held)
+    assert v.action == "allow" and not v.force, v
 
 
 @pytest.mark.parametrize(
@@ -240,38 +275,62 @@ def test_a_type_with_a_tab_after_cmd_l_still_forces(monkeypatch):
     assert sent == ["press cmd+l"] and len(forced(asked)) == 1, asked
 
 
+def test_cmd_space_with_option_held_by_the_line_before_still_forces(monkeypatch):
+    # Option+Cmd+Space is no hotkey the brain can vouch for: it presses
+    # whatever has focus, which nobody could read.
+    lines = ["hold option", "press cmd+space", "release all"]
+    sent, asked, _ = drive(monkeypatch, lines)
+    assert sent == lines[:1] and len(forced(asked)) == 1, (sent, asked)
+    assert UNKNOWN_FOCUS in asked[0]["summary"]
+
+
 # (b) + (c) the app search
 SEARCH = ["press cmd+space", 'type "Chrome"', "press return"]
+# The Mac client names the app in front as NSWorkspace does: Spotlight, while
+# it is open. The brain's own visibility check (Brain._opener_seen) reads it.
+SPOTLIGHT = ("Spotlight", "com.apple.Spotlight")
 
 
 def test_return_after_the_agents_own_query_in_the_app_search_is_scored_on_the_query(monkeypatch):
-    sent, asked, finished = drive(monkeypatch, SEARCH, first=("Finder", FINDER))
+    sent, asked, finished = drive(monkeypatch, SEARCH, first=SPOTLIGHT)
     assert sent == SEARCH and asked == [], asked
     ret = [f for f in finished if f["outcome"] == "allow" and "cmd+space" in f["reason"]]
     assert ret and '"Chrome"' in ret[0]["reason"], finished
 
 
+def test_a_return_in_an_app_search_the_client_never_shows_open_still_forces(monkeypatch):
+    """The shortcut having run is no evidence the app search opened: it may
+    be bound to something else, or have closed. Only the brain's visibility
+    check (Spotlight in front, or a search field with focus) lets the
+    typed query stand for the Return's target; the client here names
+    Finder in front throughout and reads no focus."""
+    sent, asked, finished = drive(monkeypatch, SEARCH, first=("Finder", FINDER))
+    assert sent == SEARCH[:2] and len(forced(asked)) == 1, (sent, asked)
+    assert UNKNOWN_FOCUS in asked[0]["summary"]
+    assert not [f for f in finished if f["outcome"] == "allow" and "cmd+space" in f["reason"]], finished
+
+
 def test_space_after_the_agents_own_query_in_the_app_search_is_scored_the_same(monkeypatch):
     lines = ["press cmd+space", 'type "Google"', "press space"]
-    sent, asked, _ = drive(monkeypatch, lines, first=("Finder", FINDER))
+    sent, asked, _ = drive(monkeypatch, lines, first=SPOTLIGHT)
     assert sent == lines and asked == [], asked
 
 
 def test_a_return_chord_after_the_query_still_forces(monkeypatch):
     lines = ["press cmd+space", 'type "Chrome"', "press cmd+return"]
-    sent, asked, _ = drive(monkeypatch, lines, first=("Finder", FINDER))
+    sent, asked, _ = drive(monkeypatch, lines, first=SPOTLIGHT)
     assert sent == lines[:2] and len(forced(asked)) == 1, asked
 
 
 def test_a_return_in_the_app_search_with_no_query_typed_still_forces(monkeypatch):
     lines = ["press cmd+space", "press return"]
-    sent, asked, _ = drive(monkeypatch, lines, first=("Finder", FINDER))
+    sent, asked, _ = drive(monkeypatch, lines, first=SPOTLIGHT)
     assert sent == lines[:1] and len(forced(asked)) == 1, asked
 
 
 def test_a_line_between_the_query_and_the_return_breaks_the_sequence(monkeypatch):
     lines = ["press cmd+space", 'type "Chrome"', "press down", "press return"]
-    sent, asked, _ = drive(monkeypatch, lines, first=("Finder", FINDER))
+    sent, asked, _ = drive(monkeypatch, lines, first=SPOTLIGHT)
     assert sent == lines[:3] and len(forced(asked)) == 1, asked
 
 
@@ -279,6 +338,6 @@ def test_a_query_with_a_line_break_gives_no_evidence_for_the_return_after_it(mon
     # The typed Return already opened what the query found: the next Return
     # presses whatever has focus in the app that opened.
     lines = ["press cmd+space", 'type "Chrome\\n"', "press return"]
-    sent, asked, _ = drive(monkeypatch, lines, first=("Finder", FINDER))
+    sent, asked, _ = drive(monkeypatch, lines, first=SPOTLIGHT)
     assert "press return" not in sent, sent
     assert forced(asked), asked

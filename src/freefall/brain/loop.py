@@ -618,8 +618,10 @@ TABLE_OLDER = "the element table is older than the frame, so what the line lands
 # the line lands on): `type` right after Cmd+L in a browser the client
 # still reports as the app keys go to (the address bar), and a plain Return
 # or Space right after the agent typed a query into the app search it
-# opened with Cmd+Space (the result for that query). Cmd+Space itself is a
-# system hotkey, not a Space into an unknown focus (gate.space_hotkey).
+# opened with Cmd+Space and can see open (_opener_seen: Spotlight in front,
+# or a search field with focus): the result for that query. Exactly
+# Cmd+Space itself, nothing else held, is a system hotkey, not a Space into
+# an unknown focus (gate.space_hotkey).
 ADDRESS_BAR_EVIDENCE = "the address bar of {app}, focused by press cmd+l just before"
 APP_SEARCH_EVIDENCE = "the app search opened by press cmd+space, with the query {query} typed just before"
 # The asks that evidence answers: the gate named no target, or the decider
@@ -5118,7 +5120,7 @@ class Brain:
             plan is None
             or verdict.action == "deny"
             or id(cmd) in self._expect_focus
-            or not presses_focus(cmd)
+            or not presses_focus(cmd, plan.get("held", ()))
             or self._client_stale
             or self.client_focus() is not None
         ):
@@ -5167,7 +5169,7 @@ class Brain:
         reason = verdict.reason.removeprefix("always asks: ")
         return reason in UNREAD_ASK_REASONS or reason.startswith("risk ")
 
-    async def _sequence_evidence(self, cmd: Command) -> str:
+    async def _sequence_evidence(self, cmd: Command, focused: list[dict]) -> str:
         """What `cmd` lands on, in words, from the lines the brain itself
         just ran (`_ran_chain`), or "". A closed list of two sequences:
 
@@ -5179,18 +5181,21 @@ class Brain:
           or Escape leaves the bar: no evidence.
         - a plain Return or Space right after `press cmd+space` then `type`
           of a one-line query, with the app search still what has the keys
-          (`_in_opener`): the search's result for that query
+          (`_in_opener`) and seen open (`_opener_seen`: Spotlight is the app
+          in front, or a search field has focus; the shortcut alone shows
+          nothing opened): the search's result for that query
           (APP_SEARCH_EVIDENCE). A query with a line break already opened
           what it found: no evidence.
 
-        Nothing with a key held, and never for element lines (they carry
-        their element). Fails closed: any error is no evidence."""
+        `focused`: what had focus when the line was planned. Nothing with a
+        key held, and never for element lines (they carry their element).
+        Fails closed: any error is no evidence."""
         try:
-            return await self._sequence_check(cmd)
+            return await self._sequence_check(cmd, focused)
         except Exception:
             return ""
 
-    async def _sequence_check(self, cmd: Command) -> str:
+    async def _sequence_check(self, cmd: Command, focused: list[dict]) -> str:
         v, a = cmd.verb, cmd.args
         chain = self._ran_chain
         if not chain or self.gate.held or v not in ("type", "press"):
@@ -5220,20 +5225,25 @@ class Brain:
         query = last.args["text"]
         if not query.strip() or has_line_break(query) or leaves_field_at(query) >= 0 or self._in_opener != "app":
             return ""
+        if not self._opener_seen(focused):
+            return ""  # the shortcut ran, but nothing on screen shows the app search open
         return APP_SEARCH_EVIDENCE.format(query=quote(query[:80]))
 
-    async def _with_sequence_evidence(self, cmd: Command, verdict: Verdict, frame, context: str, plan: dict | None):
+    async def _with_sequence_evidence(
+        self, cmd: Command, verdict: Verdict, frame, context: str, plan: dict | None, focused: list[dict]
+    ):
         """A line that asks because nobody could name what it lands on
         (_unread_ask), once the lines the brain itself just ran say what it
-        lands on (_sequence_evidence): the gate judges the line again with
-        that as its target and no blind read, every rule included (a typed
-        secret, a Tab in the text, a risky query word all ask as before),
-        and the new verdict stands. The first score was made with no target
-        at all, so it is not kept over the new one. Unchanged without a
-        plan or evidence."""
+        lands on (_sequence_evidence, with `focused`, what had focus when
+        the line was planned): the gate judges the line again with that as
+        its target and no blind read, every rule included (a typed secret,
+        a Tab in the text, a risky query word all ask as before), and the
+        new verdict stands. The first score was made with no target at all,
+        so it is not kept over the new one. Unchanged without a plan or
+        evidence."""
         if plan is None or not self._unread_ask(cmd, verdict):
             return verdict
-        evidence = await self._sequence_evidence(cmd)
+        evidence = await self._sequence_evidence(cmd, focused)
         if not evidence or self._stopping():
             return verdict
         again = await self.gate.assess(cmd, frame, context, **{**plan, "blind": "", "under": evidence})
@@ -5256,7 +5266,7 @@ class Brain:
         v, a = cmd.verb, cmd.args
         held = self._planned_held
         if v == "press":
-            return is_focus_key(cmd) or pastes(set(a["keys"])) or presses_return(cmd, held)
+            return is_focus_key(cmd, held) or pastes(set(a["keys"])) or presses_return(cmd, held)
         if v == "hold":
             return a.get("key") in FOCUS_KEYS or presses_return(cmd, held)
         return v in ("type", "el_type") and any(c in a["text"] for c in " \n\r")
@@ -5330,10 +5340,10 @@ class Brain:
         # (`offscreen`): "Card number" up the page makes "Expiry date" ask.
         screen = [*self.table.elements.values(), *self.table.offscreen] if self.table is not None else []
         out: list[dict | None] = []
-        # Space or Return pressed or held (a Space hotkey such as Cmd+Space
-        # presses nothing: gate.is_focus_key), or Control+M, J or O, which
-        # submit like Return.
-        focus_key = is_focus_key(cmd) or presses_return(cmd, held)
+        # Space or Return pressed or held, with the keys held (exactly
+        # Cmd+Space with nothing else held is a hotkey and presses nothing:
+        # gate.is_focus_key), or Control+M, J or O, which submit like Return.
+        focus_key = is_focus_key(cmd, held) or presses_return(cmd, held)
         if v in ("press", "hold", "type", "el_type"):
             self._focus_at[id(cmd)] = self._focused()
         if v in ("click", "double") and "x" in a:
@@ -5488,10 +5498,11 @@ class Brain:
             self._plan_screen_moved = True
         return plan
 
-    def _secure_focus_asks(self, cmd: Command, v: Verdict) -> Verdict:
-        """Space or Return into a password field the client found (it
-        refused typing there) asks, whatever the confirmations setting."""
-        if self._secure_focus and v.action != "deny" and presses_focus(cmd):
+    def _secure_focus_asks(self, cmd: Command, v: Verdict, held: Iterable[str] = ()) -> Verdict:
+        """Space or Return (with the keys `held` by earlier lines) into a
+        password field the client found (it refused typing there) asks,
+        whatever the confirmations setting."""
+        if self._secure_focus and v.action != "deny" and presses_focus(cmd, held):
             if command_element(cmd) is None:
                 why = SECURE_FOCUS_REASON
                 if v.force:
@@ -7560,7 +7571,7 @@ class Brain:
             verdict = await self._with_fresh_read(cmd, verdict, frame, context, plan)
             # Still nobody names the target: the lines just run may (Cmd+L in
             # a browser, a query typed into the app search).
-            verdict = await self._with_sequence_evidence(cmd, verdict, frame, context, plan)
+            verdict = await self._with_sequence_evidence(cmd, verdict, frame, context, plan, focused)
             if self._stopping() and verdict.action != "deny":
                 # Stopped or interrupted while the gate judged this line (case
                 # real-313: the click before it opened a panel, a replan
@@ -7576,7 +7587,10 @@ class Brain:
                 self._joined_act_verdict(
                     cmd,
                     self._blind_commit_verdict(
-                        cmd, self._resend_verdict(cmd, self._secure_focus_asks(cmd, verdict), sends)
+                        cmd,
+                        self._resend_verdict(
+                            cmd, self._secure_focus_asks(cmd, verdict, (plan or {}).get("held", ())), sends
+                        ),
                     ),
                     sends,
                     plan,
@@ -7719,7 +7733,10 @@ class Brain:
                 self._joined_act_verdict(
                     cmd,
                     self._blind_commit_verdict(
-                        cmd, self._resend_verdict(cmd, self._secure_focus_asks(cmd, again), sends)
+                        cmd,
+                        self._resend_verdict(
+                            cmd, self._secure_focus_asks(cmd, again, (plan or {}).get("held", ())), sends
+                        ),
                     ),
                     sends,
                     plan,

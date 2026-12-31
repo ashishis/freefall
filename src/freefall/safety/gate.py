@@ -2456,19 +2456,26 @@ def space_hotkey(keys: Iterable[str]) -> bool:
     source or the launcher): the system takes it before any app, so it
     types into no field and presses nothing that has focus. Its own line
     for the gate, like Cmd+Tab (both are safe combos), never a Space into an
-    unknown focus. Every other Space chord keeps counting as a press of the
-    focus (fail closed): Option+Space types a non-breaking space, and an app
-    may bind the rest."""
+    unknown focus. `keys` is every key down together: the press's keys and
+    the keys earlier lines hold (is_focus_key). Every other Space chord
+    keeps counting as a press of the focus (fail closed): Option+Space types
+    a non-breaking space, Option+Cmd+Space and Control+Cmd+Space are the
+    system's own other bindings, and an app may bind the rest."""
     return {_unside(k) for k in keys} == {"cmd", "space"}
 
 
-def is_focus_key(cmd: Command) -> bool:
+def is_focus_key(cmd: Command, held: Iterable[str] = ()) -> bool:
     """`press` or `hold` of Space or Return, or a press of a chord that
     submits like Return (RETURN_CHORDS): it presses whatever has focus. A
-    Space hotkey (space_hotkey) presses nothing and is not one."""
+    Space hotkey (space_hotkey) presses nothing and is not one: exactly
+    Cmd+Space with nothing else down. `held`: the keys earlier lines hold
+    (SafetyGate.held_keys: planned and ran), part of the chord, so `hold
+    option` then `press cmd+space` is Option+Cmd+Space, a press of the
+    focus. The mouse button is no key of a chord (held_keys drops it)."""
     if cmd.verb == "press":
         keys = set(cmd.args["keys"])
-        return (bool(keys & FOCUS_KEYS) and not space_hotkey(keys)) or return_chord(keys)
+        down = [*keys, *(k for k in held if k != "mouse")]
+        return (bool(keys & FOCUS_KEYS) and not space_hotkey(down)) or return_chord(keys)
     return cmd.verb == "hold" and cmd.args.get("key") in FOCUS_KEYS
 
 
@@ -2514,10 +2521,11 @@ def focused_button(els: Sequence[dict]) -> str:
     return ""
 
 
-def presses_focus(cmd: Command) -> bool:
+def presses_focus(cmd: Command, held: Iterable[str] = ()) -> bool:
     """Space or Return reaching whatever has focus: `press`/`hold` of the
-    key, or typed text with a space or a line break in it."""
-    if is_focus_key(cmd):
+    key (with the keys `held` by earlier lines: is_focus_key), or typed text
+    with a space or a line break in it."""
+    if is_focus_key(cmd, held):
         return True
     return cmd.verb in TEXT_VERBS and (" " in cmd.args["text"] or has_line_break(cmd.args["text"]))
 
@@ -3568,13 +3576,14 @@ def _breaks_then_goes_on(text: str) -> bool:
     return False
 
 
-def lands_blind(cmd: Command) -> bool:
+def lands_blind(cmd: Command, held: Iterable[str] = ()) -> bool:
     """A line that lands on something the brain names from the screen: a
     pixel click, double click or drag, holding or releasing the mouse, Space
-    or Return (pressed or held) on whatever has focus, and any typed text
-    there: one word with no space still lands in a field the gate cannot
-    name, which may be a password field (public #3208). Element lines carry
-    their element; a scroll, a move or a shortcut presses nothing."""
+    or Return (pressed or held, with the keys `held` by earlier lines) on
+    whatever has focus, and any typed text there: one word with no space
+    still lands in a field the gate cannot name, which may be a password
+    field (public #3208). Element lines carry their element; a scroll, a
+    move or a shortcut presses nothing."""
     v, a = cmd.verb, cmd.args
     if v in ("click", "double", "drag"):
         return True
@@ -3582,7 +3591,7 @@ def lands_blind(cmd: Command) -> bool:
         return True
     if v in TEXT_VERBS:
         return command_element(cmd) is None
-    return presses_focus(cmd) and command_element(cmd) is None
+    return presses_focus(cmd, held) and command_element(cmd) is None
 
 
 def _goes_on_after_leaving(text: str) -> bool:
@@ -4655,7 +4664,7 @@ class SafetyGate:
             return True
         if self.mode != "off" and cmd.verb == "release" and cmd.args.get("key") == "all" and self.mouse_held(held):
             return True  # `release all` lets go of the held mouse button too
-        if self.mode != "off" and is_focus_key(cmd):
+        if self.mode != "off" and is_focus_key(cmd, self.held_keys(held)):
             return True  # `hold return` presses the focused button like `press return`
         if self.mode != "off" and cmd.verb == "hold" and cmd.args.get("key") != "mouse":
             # A held key goes down like a press (public #332); a modifier or a
@@ -4935,7 +4944,13 @@ class SafetyGate:
         self._early.clear()
 
     async def risk(
-        self, cmd: Command, frame: Frame | None, context: str, under: str = "", targets: Sequence[dict] = ()
+        self,
+        cmd: Command,
+        frame: Frame | None,
+        context: str,
+        under: str = "",
+        targets: Sequence[dict] = (),
+        held: Iterable[str] = (),
     ) -> tuple[float | None, float, str]:
         question = q.risk(self.levels)
         what, action, text = self._risk_text(cmd, context, under, targets)
@@ -4981,7 +4996,7 @@ class SafetyGate:
         # A text-only decider cannot see a pixel target either (it scored
         # `click 812 640` in "reply to Bob" 0.03), so it never scores below this.
         decided = score if answers is not None else None
-        by_task = not what or (is_focus_key(cmd) and not under)
+        by_task = not what or (is_focus_key(cmd, self.held_keys(held)) and not under)
         answers = await self.fallback.decide([question], text=text if by_task else action)
         backend = backend or "local"
         ms = (time.perf_counter() - t0) * 1000
@@ -5084,7 +5099,7 @@ class SafetyGate:
         # failed read could hide a password field or a Pay button, and text
         # that moves focus with Tab goes on into a field neither the brain
         # nor the client named (the client checks focus once, before it types).
-        unread = blind if blind and lands_blind(cmd) else ""
+        unread = blind if blind and lands_blind(cmd, self.held_keys(held)) else ""
         if not unread and cmd.verb in TEXT_VERBS:
             unread = self._leaves_field(cmd, targets, app, screen)
         if not unread:
@@ -5198,7 +5213,7 @@ class SafetyGate:
         if category not in ("credentials", "payment"):
             return False
         # Presses only: a typed line (into a password or card field) asks.
-        if not (cmd.verb in ("click", "double", "el_press") or is_focus_key(cmd)):
+        if not (cmd.verb in ("click", "double", "el_press") or is_focus_key(cmd, self.held_keys(held))):
             return False
         task = self._floor_task(context)
         if not task.strip():
@@ -5249,7 +5264,7 @@ class SafetyGate:
             return False
         if fires_at_point(cmd) or (cmd.verb == "release" and cmd.args.get("key") == "all" and self.mouse_held(held)):
             return True
-        return presses_focus(cmd) or self.submits(cmd, held)
+        return presses_focus(cmd, self.held_keys(held)) or self.submits(cmd, held)
 
     def _note_floor_return(
         self,
@@ -5310,7 +5325,7 @@ class SafetyGate:
             els = [d]
         if (
             cmd.verb in ("click", "double", "el_press", "drag")
-            or presses_focus(cmd)
+            or presses_focus(cmd, self.held_keys(held))
             or (cmd.verb in ("hold", "release") and cmd.args.get("key") in ("mouse", "all"))
         ):
             for el in els:
@@ -5327,7 +5342,7 @@ class SafetyGate:
             return why
         if (
             blind
-            and lands_blind(cmd)
+            and lands_blind(cmd, self.held_keys(held))
             and not self._floor_plain_typing(cmd, held, screen, stale)
             and self._floor_unknown_asks(cmd, held, context)
         ):
@@ -5556,7 +5571,7 @@ class SafetyGate:
             return ""
         if self.untasked and fires_at_point(cmd):
             return UNKNOWN_UNTASKED
-        if presses_focus(cmd):
+        if presses_focus(cmd, self.held_keys(held)):
             # Space, Return or a typed space or line break with no named
             # focus presses whatever has it: a Send, Delete, Pay or Sign in
             # button on the screen may.
@@ -5980,10 +5995,16 @@ class SafetyGate:
             why = self.fast_allow(cmd, held) if allow_fast else None
             if why is not None:
                 return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
-            score, ms, backend = await self.risk(cmd, frame, context, under, targets)
+            score, ms, backend = await self.risk(cmd, frame, context, under, targets, held)
             floor = self.floor(cmd, under, targets)
             returns = presses_return(cmd, self.held_keys(held))
-            if not floor and (presses_focus(cmd) or returns) and not command_element(cmd) and not targets and not under:
+            if (
+                not floor
+                and (presses_focus(cmd, self.held_keys(held)) or returns)
+                and not command_element(cmd)
+                and not targets
+                and not under
+            ):
                 floor = UNKNOWN_FOCUS
             if not floor and cmd.verb in TEXT_VERBS and presses_focus(cmd):
                 # The client reports a button has focus: a typed space or line
