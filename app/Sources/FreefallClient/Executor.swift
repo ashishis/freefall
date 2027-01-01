@@ -1116,21 +1116,35 @@ public final class Executor {
             return ExecOutcome(ok: true, via: "pid-events", postedAt: t,
                                observed: observed, planned: planned, cursor: cursor)
         }
+        // The poll on `expected` decides when the wait ends and how the line
+        // reports; every after-value it reads is kept for the verdict below
+        // (a value read again unchanged is the same evidence once).
+        var afterReads: [String] = []
         let seen = waitForAXValue(field, timeout: timeout, matching: {
-            Self.readBack(of: expected, before: before, after: $0) == .landed
+            if afterReads.last != $0 { afterReads.append($0) }
+            return Self.readBack(of: expected, before: before, after: $0) == .landed
                 || (clearsOnSend && heldTextBefore && Self.isClearedAXValue($0))
         })
         guard let after = seen else {
-            if clearsOnSend && !heldTextBefore, let last = field.readValue(), Self.isClearedAXValue(last) {
-                observed["value"] = last
-                observed["confirm"] = Self.unconfirmed
-                observed["detail"] = "the field was empty before and after the line break: the text may have been "
-                    + "sent before it could be read, or the keys never arrived"
-                return ExecOutcome(ok: true, via: "pid-events", postedAt: t, observed: observed, planned: planned,
-                                   cursor: cursor)
+            if clearsOnSend && !heldTextBefore, let last = field.readValue() {
+                if afterReads.last != last { afterReads.append(last) }
+                if Self.isClearedAXValue(last) {
+                    observed["value"] = last
+                    observed["confirm"] = Self.unconfirmed
+                    observed["detail"] = "the field was empty before and after the line break: the text may have been "
+                        + "sent before it could be read, or the keys never arrived"
+                    return ExecOutcome(ok: true, via: "pid-events", postedAt: t, observed: observed, planned: planned,
+                                       cursor: cursor)
+                }
             }
             observed["detail"] = "the focused field's text did not change after the keys were posted"
-            observed["typed_landed"] = "false"
+            // The verdict (`typed_landed`) is the classifier's on the whole
+            // text as typed against what was read back, the one standard,
+            // never the line's own outcome: a read that showed no new
+            // occurrence is false; no read at all is no verdict.
+            if let whole = Self.readBack(of: text, before: before, afterReads: afterReads) {
+                observed["typed_landed"] = whole.verdict
+            }
             return ExecOutcome(ok: false, error: "type_not_delivered", via: "pid-events", postedAt: t,
                                observed: observed, planned: planned, cursor: cursor)
         }
@@ -2277,6 +2291,17 @@ public final class Executor {
         let normAfter = normalizeAXText(after)
         if occurrenceCount(of: normText, in: normAfter) > occurrenceCount(of: normText, in: normBefore) { return .landed }
         return normAfter != normBefore && normAfter.contains(normText) ? .shown : .notSeen
+    }
+
+    /// The classifier over every after-value a poll read, for a path that
+    /// settles on another test than the whole text (the Background fallback
+    /// waits on the text before a trailing line break): `.landed` when any
+    /// read showed a new occurrence of the text, else the last read's class;
+    /// nil when nothing was read back, which is no verdict.
+    static func readBack(of text: String, before: String, afterReads reads: [String]) -> ReadBack? {
+        guard let last = reads.last else { return nil }
+        if reads.contains(where: { readBack(of: text, before: before, after: $0) == .landed }) { return .landed }
+        return readBack(of: text, before: before, after: last)
     }
 
     /// Poll the field until its value shows one more occurrence of `text`.

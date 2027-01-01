@@ -399,4 +399,52 @@ import Testing
         let later = area.backgroundTypeFallback("cats\n", planned: [OSEvent(.unicode, text: "cats\n")], pid: 42, field: late)
         #expect(later.ok && later.observed["typed_landed"] == "true", "\(later.observed)")
     }
+
+    /// The Background fallback's failure branch (the poll on the text before
+    /// its trailing line break never matched, so the line fails as today)
+    /// takes its verdict from the classifier on the whole text as typed,
+    /// against the after-values it read, never a bare "false". The field held
+    /// "cats" and the keys replaced it with "cats\n" (Cmd+A, the same word,
+    /// a Return the field keeps): no new "cats", one new "cats\n", true. A
+    /// field that never changes is false through the same classifier.
+    @Test func aBackgroundFailureBranchTakesItsVerdictFromTheClassifier() {
+        final class ReplacingPoster: EventPoster {
+            var value = "cats"
+            func post(_ e: OSEvent, to target: PostTarget) throws { if e.kind == .unicode, let t = e.text { value = t } }
+        }
+        let replacing = ReplacingPoster()
+        let ex = Executor(mode: .background, poster: replacing)
+        ex.axTypeSettleTimeout = 0.02
+        ex.axTypeSleep = { _ in }
+        let replaced = Executor.AXTextField(readValue: { replacing.value }, isSettable: { _ in false }, set: { _, _ in false })
+        let whole = ex.backgroundTypeFallback("cats\n", planned: [OSEvent(.unicode, text: "cats\n")], pid: 42, field: replaced)
+        #expect(!whole.ok && whole.error == "type_not_delivered", "\(whole.error ?? "") \(whole.observed)")
+        #expect(whole.observed["typed_landed"] == "true", "\(whole.observed)")
+
+        let still = Executor.AXTextField(readValue: { "draft" }, isSettable: { _ in false }, set: { _, _ in false })
+        let unchanged = ex.backgroundTypeFallback("cats\n", planned: [OSEvent(.unicode, text: "cats\n")], pid: 42, field: still)
+        #expect(!unchanged.ok && unchanged.observed["typed_landed"] == "false", "\(unchanged.error ?? "") \(unchanged.observed)")
+    }
+
+    /// A Background type whose field returned no value on any read after the
+    /// keys was never read back: the line fails as today, the app is still
+    /// named, and there is no verdict, not "false" (false means a read-back
+    /// happened and showed no new occurrence). The same when the field read
+    /// before the keys but not after them.
+    @Test func aBackgroundTypeNeverReadBackCarriesNoVerdict() {
+        let ex = Executor(mode: .background, poster: RecordingPoster())
+        ex.axTypeSettleTimeout = 0.02
+        ex.axTypeSleep = { _ in }
+        ex.bundleOfPID = { $0 == 42 ? "com.apple.Notes" : nil }
+        let unreadable = Executor.AXTextField(readValue: { nil }, isSettable: { _ in false }, set: { _, _ in false })
+        let blind = ex.backgroundTypeFallback("Chrome", planned: [OSEvent(.unicode, text: "Chrome")], pid: 42, field: unreadable)
+        #expect(!blind.ok && blind.error == "type_not_delivered", "\(blind.error ?? "") \(blind.observed)")
+        #expect(blind.observed["typed_landed"] == nil && blind.observed["typed_bundle"] == "com.apple.Notes", "\(blind.observed)")
+
+        var reads = 0
+        let lost = Executor.AXTextField(readValue: { reads += 1; return reads == 1 ? "" : nil },
+                                        isSettable: { _ in false }, set: { _, _ in false })
+        let afterLost = ex.backgroundTypeFallback("cats\n", planned: [OSEvent(.unicode, text: "cats\n")], pid: 42, field: lost)
+        #expect(!afterLost.ok && afterLost.observed["typed_landed"] == nil, "\(afterLost.error ?? "") \(afterLost.observed)")
+    }
 }
