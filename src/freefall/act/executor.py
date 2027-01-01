@@ -228,10 +228,12 @@ class Executor:
     def read_focus(self) -> tuple[str, dict[str, str] | None] | None:
         """The brain's on-demand read on this path (Brain.read_focus_now),
         the same reader that reads before the keys go out: the read's kind
-        (element, nothing, unknown, unreadable) and, for an element, its
-        report as `_named` shapes it, a password field included (marked
-        focus_secure, its value never read). None without a reader or in a
-        dry run."""
+        (element, nothing, unnamed, unknown, unreadable) and, for an element,
+        its report as `_named` shapes it, a password field included (marked
+        focus_secure, its value never read); the kind alone when no element
+        is named (input_focus.names_element: a focused object whose role
+        cannot be read is `unnamed`, no element). None without a reader or
+        in a dry run."""
         if self.focus is None or not self.live:
             return None
         pid, read = self.focus.read_keys_focus()

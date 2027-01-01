@@ -23,7 +23,7 @@ from typing import AsyncIterator, Callable, Iterable, NamedTuple, Protocol, Text
 
 from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult, type_refusal
-from ..act.input_focus import UNREAD_FOCUS
+from ..act.input_focus import UNREAD_FOCUS, names_element
 from ..act.focus import (
     TRANSIENT_KINDS,
     WINDOWS_FRAME_HOSTS,
@@ -955,12 +955,15 @@ def read_element(observed: object) -> dict | None:
     gate's element for a line judged on the read: any named element, a
     text input or not, with its role, name, subrole, identifier and chrome
     marker; a password field as AXSecureTextField whatever its role (as
-    SessionBrain.read_focus_now names one). None when no element is
-    named. Untrusted app text, capped."""
+    SessionBrain.read_focus_now names one). None when no element is named,
+    by the reader's one definition (input_focus.names_element: its role was
+    read; the executor's read of a focused object with no readable role
+    comes as `unnamed` with no report at all, so this is the same test on
+    the same fact, not another). Untrusted app text, capped."""
     if not isinstance(observed, dict):
         return None
     role = observed.get("focus_role")
-    if not isinstance(role, str) or not role or len(role) > 64:
+    if not names_element(role) or len(role) > 64:
         return None
     el: dict = {"role": "AXSecureTextField" if observed.get("focus_secure") == "true" else role}
     name = observed.get("focus_name")

@@ -38,6 +38,18 @@ What is read, as the Mac client reads it:
   when no element can be named (`nothing`, `unknown`), as a secret is being
   taken and nothing says where the keys go.
 
+One definition of a named element, for the reader, the executor's rule and
+the brain's conversion alike (`names_element`): an element is named only
+when its role was actually read. A focused object whose AXRole cannot be
+read is the `unnamed` read, holding nothing (`FocusRead.of` makes it, and
+an element read holds a named element by construction), which every
+consumer treats as no element at all: for a type the forced unknown-focus
+ask, nothing posted; while Secure Input is on, or in a browser, the secure
+determination, as for nothing focused. Verify 3l: the reader made an
+element with role "" of such an object, the executor's rule saw an element
+and let a type post unconfirmed, and the brain's conversion of the same
+report saw none.
+
 The executor refuses a line into the focused field (`goes_to_focused_field`:
 typing, Return with any modifiers, Space with Shift at most, held or pressed)
 as `focus_refusal` says, unless the brain sends it again confirmed:
@@ -81,7 +93,7 @@ import os
 import sys
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, Protocol, TypeGuard
 
 from ..commands import Command
 
@@ -138,10 +150,21 @@ BROWSER_BUNDLES = frozenset(
 )
 
 
+def names_element(role: object) -> TypeGuard[str]:
+    """The one definition of a named element, for the reader (FocusRead.of),
+    the executor's rule (focus_refusal, over the read it makes) and the
+    brain's conversion of the executor's read (brain.loop.read_element)
+    alike: its role was actually read, a non-empty string. A focused object
+    whose AXRole cannot be read names no element (verify 3l)."""
+    return isinstance(role, str) and bool(role)
+
+
 @dataclass
 class FocusedInput:
     """The focused element as the reader names it (InputFocus.swift
-    FocusedInput). `name` and `identifier` are untrusted app text, capped."""
+    FocusedInput). `name` and `identifier` are untrusted app text, capped.
+    `named` is the one definition (`names_element`) on this object: a read
+    holds one as its element only when it is."""
 
     role: str = ""
     subrole: str = ""
@@ -152,6 +175,10 @@ class FocusedInput:
     chrome: bool | None = None
     pid: int | None = None
     read_value: Callable[[], str | None] = field(default=lambda: None)
+
+    @property
+    def named(self) -> bool:
+        return names_element(self.role)
 
     def report(self) -> dict[str, str]:
         """For a result's observed: role, names and markers, never the value."""
@@ -174,11 +201,19 @@ class FocusRead:
     """What reading the focus gave: `unknown` (no app could be named as
     having the keyboard: the system-wide focused-application read failed,
     and no app's focus stands in), `unreadable` (the app does not answer
-    Accessibility), `nothing` (the app answered: nothing has focus) or
-    `element`."""
+    Accessibility), `nothing` (the app answered: nothing has focus),
+    `unnamed` (the app named a focused object whose role cannot be read:
+    no element, by the one definition, `names_element`) or `element`, the
+    only kind that holds one, and always a named one."""
 
     kind: str
     element: FocusedInput | None = None
+
+    def __post_init__(self) -> None:
+        if (self.kind == "element") != (self.element is not None) or (
+            self.element is not None and not self.element.named
+        ):
+            raise ValueError(f"a {self.kind} read holds {'a named element' if self.kind == 'element' else 'nothing'}")
 
     @classmethod
     def unknown(cls) -> FocusRead:
@@ -193,8 +228,16 @@ class FocusRead:
         return cls("nothing")
 
     @classmethod
+    def unnamed(cls) -> FocusRead:
+        return cls("unnamed")
+
+    @classmethod
     def of(cls, element: FocusedInput) -> FocusRead:
-        return cls("element", element)
+        """The read of the focused object the app named, as the reader
+        describes it: `element` when it is named (`FocusedInput.named`), else
+        `unnamed`, holding nothing. The one place the definition is applied
+        to a read, so no consumer tests for it."""
+        return cls("element", element) if element.named else cls.unnamed()
 
 
 class AXOps(Protocol):
@@ -335,6 +378,10 @@ class InputFocus:
             waited += SYSTEM_READ_STEP_S
 
     def read_focus(self, pid: int) -> FocusRead:
+        """The app's focused element: the object it names, as `describe`
+        reads it and `FocusRead.of` classifies it (`element` only when its
+        role was read, else `unnamed`); `nothing` or `unreadable` as the
+        app answered."""
         kind, el = self.ax.focused_element(pid)
         if kind == "element" and el is not None:
             return FocusRead.of(self.describe(el))
@@ -439,18 +486,20 @@ def secure_or_unread(read: FocusRead, *, secure_input: bool, browser: bool) -> b
     """Whether keys into the focus may land in a password field: the focused
     element is one, the app with the keyboard does not answer Accessibility,
     a browser names no focused element (Safari hides a password field's
-    focus), or no element can be named (the app names none, or no app could
-    be) while Secure Input is on (a process takes a secret, and nothing says
-    where the keys go). Secure Input alone, with a readable ordinary field
-    focused, is no determination (verify 3j). Nothing focused outside a
-    browser with Secure Input off is not one, as the Mac client reads it;
-    an unknown keys focus with Secure Input off is no secure determination
-    (for a type it is `focus_refusal`'s unread focus)."""
+    focus), or no element can be named (the app names none, or an object
+    with no readable role, or no app could be) while Secure Input is on (a
+    process takes a secret, and nothing says where the keys go). Secure
+    Input alone, with a readable ordinary field focused, is no determination
+    (verify 3j). Nothing focused outside a browser with Secure Input off is
+    not one, as the Mac client reads it, and a focused object with no
+    readable role (`unnamed`) is nothing focused here; an unknown keys focus
+    with Secure Input off is no secure determination (for a type it is
+    `focus_refusal`'s unread focus)."""
     if read.kind == "unreadable":
         return True
     if read.kind == "unknown":
         return secure_input
-    if read.kind == "nothing":
+    if read.kind in ("nothing", "unnamed"):
         return browser or secure_input
     return read.element is not None and read.element.secure
 
@@ -463,12 +512,14 @@ def focus_refusal(
     read the gate judged it on (`expected`, as `expect_focus`) and the
     element named now is not that one (`same_element`; nothing named is
     not it either, as the Mac client has it); else UNREAD_FOCUS for a type
-    whose read names no element (unknown, nothing): a type posts only where
-    an element is named, secure forcing and ordinary proceeding, whichever
-    read meets it (verify 3k: B7's blind type and B3's denied one were one
-    focus under two standards). A Return or Space is refused only as the
-    secure determination (and its expectation) says: the brain scores it on
-    the type's own account or asks, never on a read afterward."""
+    whose read names no element (unknown, nothing, unnamed): a type posts
+    only where an element is named, secure forcing and ordinary proceeding,
+    whichever read meets it (verify 3k: B7's blind type and B3's denied one
+    were one focus under two standards; verify 3l: an object with no
+    readable role is no element, here as in the brain, `names_element`). A
+    Return or Space is refused only as the secure determination (and its
+    expectation) says: the brain scores it on the type's own account or
+    asks, never on a read afterward."""
     if secure_or_unread(read, secure_input=secure_input, browser=browser):
         return SECURE_FIELD
     if isinstance(expected, dict) and not same_element(read.element, expected):

@@ -16,12 +16,13 @@ from dataclasses import replace
 import pytest
 
 from freefall.act.executor import Executor
-from freefall.act.input_focus import FocusedInput, FocusRead
+from freefall.act.input_focus import REFUSAL_DETAILS, FocusedInput, FocusRead, InputFocus
 from freefall.act.quartz import DryRunBackend
 from freefall.clock import SessionClock
 from freefall.commands import parse_line
 
 from brain_host import as_brain_host
+from test_input_focus import El, FakeAX, window
 
 FINDER, SAFARI, SPOTLIGHT = 360, 12131, 423
 
@@ -280,6 +281,57 @@ def test_typing_into_a_non_text_focus_posts_as_before_with_no_account():
     }
     res, backend = run("type bench", FakeFocus(FINDER, FocusRead.of(desktop)), posts=False)
     assert res.error is None and res.observed is None  # nothing delivered: nothing landed anywhere
+
+
+def test_typing_where_the_focused_object_has_no_readable_role_is_refused_and_nothing_is_posted():
+    """Verify 3l's reproduction: a focused object whose AXRole could not be
+    read came as an element with role "", and the type posted unconfirmed
+    with `focus_role: ""` as its observed. One definition of a named element
+    (input_focus.names_element, applied where the reader makes its read,
+    FocusRead.of): the read holds no element, the type is refused
+    `unread_focus` (the brain's forced unknown-focus ask) and nothing is
+    posted; the brain's read through the executor names nothing, as for a
+    read of nothing. The user's yes posts it as any type nobody could name:
+    no account."""
+    roleless = FocusedInput(role="", name="desktop", editable=False, pid=FINDER)
+    focus = FakeFocus(FINDER, FocusRead.of(roleless), bundle="com.apple.finder")
+    res, backend = run("type bench", focus)
+    assert res.error == "unread_focus" and res.refusal_detail == REFUSAL_DETAILS["unread_focus"]
+    assert backend.posted == [] and res.events == [] and res.observed is None
+    assert focus.reads == 1
+    ex = Executor(Posting(), SessionClock(), live=True, focus=focus)
+    assert ex.read_focus() == ("unnamed", None) and ex.field_with_keys() is None
+    res, backend = run("type bench", focus, confirmed=True)
+    assert res.error is None and backend.posted and res.observed is None
+
+
+def test_the_reader_over_a_roleless_focused_object_gives_the_executor_the_same_refusal():
+    """The production reader over a fake AX source (the verifier's second
+    reproduction): the focused object it describes has no readable AXRole.
+    The executor's read of it is `unnamed` and the type is refused, with
+    nothing posted: one definition, whichever read meets the object."""
+    desktop = El(FINDER, window(FINDER, "AXScrollArea"), AXDescription="desktop")
+    bundles = {FINDER: ("com.apple.finder", "/System/Library/CoreServices/Finder.app")}
+    ax = FakeAX(focused_app=FINDER, front=FINDER, focus={FINDER: ("element", desktop)}, bundles=bundles)
+    backend = Posting()
+    ex = Executor(backend, SessionClock(), live=True, focus=InputFocus(ax, retry_s=0))
+    res = asyncio.run(ex.execute(parse_line("type bench"), None))
+    assert res.error == "unread_focus" and backend.posted == [] and res.observed is None
+    assert ex.read_focus() == ("unnamed", None)
+    desktop.attrs["AXRole"] = "AXGroup"  # its role read, the same object is a named element that takes no text
+    res = asyncio.run(
+        Executor(backend, SessionClock(), live=True, focus=InputFocus(ax, retry_s=0)).execute(
+            parse_line("type bench"), None
+        )
+    )
+    assert res.error is None and backend.posted
+    assert res.observed == {
+        "focus_role": "AXGroup",
+        "focus_name": "desktop",
+        "focus_editable": "false",
+        "focus_chrome": "true",
+        "typed_bundle": "com.apple.finder",
+    }
 
 
 def test_a_stop_during_the_type_leaves_the_account_out():

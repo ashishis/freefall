@@ -541,3 +541,63 @@ def test_the_retry_budget_is_short_and_the_live_reader_uses_it(monkeypatch):
     monkeypatch.undo()  # the module's own budget, not the fixture's zero
     assert 0 < fx.SYSTEM_READ_RETRY_S <= 1.0 and 0 < fx.SYSTEM_READ_STEP_S <= 0.05
     assert InputFocus(FakeAX()).retry_s == fx.SYSTEM_READ_RETRY_S
+
+
+# ------------------------------------------------------------ one definition of a named element (fix round 13)
+def roleless_desktop():
+    """Finder's desktop as a focused object whose AXRole cannot be read (the
+    attribute answers nothing): the object is there, its role is not."""
+    return El(FINDER, window(FINDER, "AXScrollArea"), AXDescription="desktop")
+
+
+def test_a_focused_object_whose_role_cannot_be_read_names_no_element():
+    """Verify 3l: the reader made an element with role "" of such an object,
+    and the executor's rule, testing only for an element, let a type post
+    unconfirmed while the brain's conversion rejected the same report as
+    unnamed. One definition (`names_element`): an element is named only
+    when its role was read. The reader's read of such an object is
+    `unnamed`, holding nothing, so every consumer sees no element; an
+    element read holds a named element by construction."""
+    ax = FakeAX(focused_app=FINDER, front=FINDER, focus={FINDER: ("element", roleless_desktop())}, bundles=BUNDLES)
+    pid, read = InputFocus(ax).read_keys_focus()
+    assert (pid, read) == (FINDER, FocusRead.unnamed()) and (read.kind, read.element) == ("unnamed", None)
+    assert ax.reads == [FINDER]
+    assert fx.FocusedInput(role="").named is False and fx.FocusedInput(role="AXGroup").named is True
+    assert FocusRead.of(fx.FocusedInput(role="", name="desktop", pid=FINDER)) == FocusRead.unnamed()
+    assert FocusRead.of(fx.FocusedInput(role="AXGroup", name="desktop")).kind == "element"
+    assert not fx.names_element("") and not fx.names_element(None) and fx.names_element("AXGroup")
+    for kind, element in (("element", fx.FocusedInput(role="")), ("element", None), ("nothing", finder_el())):
+        with pytest.raises(ValueError):
+            FocusRead(kind, element)
+
+
+def finder_el():
+    return (
+        InputFocus(FakeAX(focused_app=FINDER, focus={FINDER: ("element", finder_desktop())}))
+        .read_keys_focus()[1]
+        .element
+    )
+
+
+def test_a_type_on_a_focused_object_with_no_role_is_the_unread_focus_refusal():
+    """The same treatment as no element at all: a type is refused
+    `unread_focus` (the brain's forced unknown-focus ask) with Secure Input
+    off, `secure_field` while a secret is taken or in a browser; a Return or
+    Space is refused only as the secure determination says; a line judged
+    on a named element is stale on it. Nothing else in the rule moves."""
+    ax = FakeAX(focused_app=FINDER, front=FINDER, focus={FINDER: ("element", roleless_desktop())})
+    read = InputFocus(ax).read_keys_focus()[1]
+    kw = dict(secure_input=False, browser=False)
+    judged = {"role": "AXGroup", "title": "desktop"}
+    assert fx.focus_refusal(parse_line('type "bench"'), read, **kw) == fx.UNREAD_FOCUS
+    assert fx.focus_refusal(parse_line('type "bench"'), read, secure_input=True, browser=False) == fx.SECURE_FIELD
+    assert fx.focus_refusal(parse_line('type "bench"'), read, secure_input=False, browser=True) == fx.SECURE_FIELD
+    assert fx.focus_refusal(parse_line("press return"), read, **kw) is None
+    assert fx.focus_refusal(parse_line("press space"), read, **kw) is None
+    assert fx.focus_refusal(parse_line("press return"), read, secure_input=True, browser=False) == fx.SECURE_FIELD
+    assert fx.focus_refusal(parse_line('type "x"'), read, expected=judged, **kw) == fx.STALE_TARGET
+    assert fx.focus_refusal(parse_line("press return"), read, expected=judged, **kw) == fx.STALE_TARGET
+    assert not secure(read) and secure(read, secure_input=True) and secure(read, browser=True)
+    assert not fx.same_element(read.element, {"role": "", "title": "desktop"})
+    # The named cases are as they were: the desktop named by its role proceeds, a password field forces.
+    assert fx.focus_refusal(parse_line('type "bench"'), FocusRead.of(finder_el()), **kw) is None

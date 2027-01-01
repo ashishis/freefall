@@ -20,7 +20,15 @@ import json
 import pytest
 
 from freefall.act.executor import ExecResult, Executor
-from freefall.act.input_focus import REFUSAL_DETAILS, SECURE_DETAIL, SECURE_FIELD, STALE_TARGET, UNREAD_FOCUS
+from freefall.act.input_focus import (
+    REFUSAL_DETAILS,
+    SECURE_DETAIL,
+    SECURE_FIELD,
+    STALE_TARGET,
+    UNREAD_FOCUS,
+    FocusedInput,
+    FocusRead,
+)
 from freefall.act.quartz import DryRunBackend
 from freefall.brain import Brain, BrainConfig
 from freefall.brain.loop import ADDRESS_BAR_RETURN_EVIDENCE, APP_SEARCH_EVIDENCE, ActionTiming
@@ -35,6 +43,7 @@ from freefall.telemetry import Telemetry
 from freefall.types import Frame
 
 from brain_host import as_brain_host
+from test_act_focus_evidence import FakeFocus, Posting
 from test_brain import DISPLAY
 
 SAFARI, SPOTLIGHT = "com.apple.Safari", "com.apple.Spotlight"
@@ -60,6 +69,7 @@ SPOTLIGHT_FIELD = {
     "typed_bundle": SPOTLIGHT,
     "typed_landed": "true",
 }
+FINDER_PID = 360
 B1 = ["press cmd+l", 'type "https://example.com"', "press return"]
 B2 = ["press cmd+space", 'type "TextEdit"', "press return"]
 
@@ -125,7 +135,10 @@ def build(
     stale=(),
     read=None,
     yes=False,
+    executor=None,
 ):
+    """`executor`, when given, makes the executor from the clock in the
+    scripted Sink's place (the real one over a scripted reader)."""
     clock = SessionClock()
     ring = FrameRing()
     ring.push(Frame(b"\xff\xd8jpeg", 1280, 831, clock.now(), display=DISPLAY))
@@ -137,7 +150,7 @@ def build(
         return yes
 
     gate = SafetyGate(decider, platform="macos", live=True, confirm=no_terminal, confirmations=True)
-    sink = Sink(clock, account, refuse, now, unread, stale, read)
+    sink = executor(clock) if executor is not None else Sink(clock, account, refuse, now, unread, stale, read)
     telemetry = Telemetry(tmp_path, clock, session_id="t")
     brain = Brain(
         provider=FakeProvider(script='done "x"\n'),
@@ -528,7 +541,7 @@ def test_the_bench_b3_type_is_scored_on_the_executors_read_of_the_text_area(tmp_
     assert "quick brown fox" not in telemetry.path.read_text()
 
 
-@pytest.mark.parametrize("kind", ["unknown", "nothing", "unreadable"])
+@pytest.mark.parametrize("kind", ["unknown", "nothing", "unreadable", "unnamed"])
 def test_the_b3_type_with_nothing_named_is_the_one_forced_ask(tmp_path, kind):
     brain, sink, asked, telemetry = build(tmp_path, read=(kind, None), task=B3_TASK)
     (timing,) = dispatch(brain, [B3_LINE])
@@ -541,6 +554,84 @@ def test_the_b3_type_with_nothing_named_is_the_one_forced_ask(tmp_path, kind):
         "ok": False,
     }
     assert len([e for e in ev if e["type"] == "confirm_asked"]) == 1
+
+
+ROLELESS = FocusedInput(role="", name="desktop", editable=False, pid=FINDER_PID)
+
+
+def real_executor(focus, backend):
+    """The real executor over a scripted reader, for `build`."""
+    return lambda clock: Executor(backend, clock, live=True, focus=focus)
+
+
+def test_the_verifiers_roleless_focus_met_by_the_executor_is_the_one_forced_ask_and_nothing_posts(tmp_path):
+    """Verify 3l's reproduction on the whole CLI path, B7's shape: the gate
+    allows the word, the executor reads a focused object whose AXRole cannot
+    be read (an element with role "", posted unconfirmed before). Now its
+    read is `unnamed`, the type is refused `unread_focus`, the brain asks
+    with the gate's unknown-focus reason, forced, and unanswered the line
+    is denied: nothing reaches the backend, one ask in the record. The
+    user's yes sends it again confirmed and it posts, with no account."""
+    line = 'type "bench"'
+    focus = FakeFocus(FINDER_PID, FocusRead.of(ROLELESS), bundle="com.apple.finder")
+    backend = Posting()
+    brain, _, asked, telemetry = build(tmp_path, task="Type the word bench", executor=real_executor(focus, backend))
+    (timing,) = dispatch(brain, [line])
+    assert asked == [UNKNOWN_FOCUS] and timing.extra["verdict"] == "deny"
+    assert timing.extra["deny_reason"] == f"{UNKNOWN_FOCUS} (not confirmed)"
+    assert backend.posted == [] and focus.reads == 1
+    ev = all_events(telemetry)
+    asks = [e for e in ev if e["type"] == "unread_focus_ask"]
+    assert len(asks) == 1 and asks[0]["forced"] is True and asks[0]["reason"] == UNKNOWN_FOCUS
+    assert len([e for e in ev if e["type"] == "confirm_asked"]) == 1
+    assert not [e for e in ev if e["type"] in ("secure_field_ask", "focus_read")]
+    assert not [e for e in ev if e["type"] == "typed_account" and e["account"]]
+    assert "bench" not in telemetry.path.read_text()
+    backend = Posting()
+    brain, _, asked, telemetry = build(
+        tmp_path, task="Type the word bench", executor=real_executor(focus, backend), yes=True
+    )
+    (timing,) = dispatch(brain, [line])
+    assert asked == [UNKNOWN_FOCUS] and timing.extra["verdict"] != "deny" and backend.posted
+    assert not [e for e in all_events(telemetry) if e["type"] == "typed_account" and e["account"]]
+
+
+def test_the_verifiers_roleless_focus_met_by_the_brains_read_is_the_one_forced_ask_and_nothing_is_sent(tmp_path):
+    """B3's shape: the gate asks for the sentence because nothing named the
+    focus, and the brain reads through the real executor. The reader names
+    a focused object with no readable role: the read is `unnamed`, the gate
+    keeps its ask, forced, the type is denied and never reaches the
+    executor. One definition, whichever read meets the object."""
+    focus = FakeFocus(FINDER_PID, FocusRead.of(ROLELESS), bundle="com.apple.finder")
+    backend = Posting()
+    brain, _, asked, telemetry = build(tmp_path, task=B3_TASK, executor=real_executor(focus, backend))
+    (timing,) = dispatch(brain, [B3_LINE])
+    assert asked == [UNKNOWN_FOCUS] and timing.extra["verdict"] == "deny"
+    assert timing.extra["deny_reason"] == f"{UNKNOWN_FOCUS} (not confirmed)"
+    assert backend.posted == [] and focus.reads == 1  # the brain's read; the denied line never reached the executor
+    ev = all_events(telemetry)
+    read = [e for e in ev if e["type"] == "focus_read"]
+    assert read == [{**read[0], "verb": "type", "kind": "unnamed", "ok": False}]
+    assert len([e for e in ev if e["type"] == "confirm_asked"]) == 1
+    assert not [e for e in ev if e["type"] in ("secure_field_ask", "unread_focus_ask", "focus_read_verdict")]
+    assert "quick brown fox" not in telemetry.path.read_text()
+
+
+def test_the_brains_conversion_names_an_element_by_the_one_definition(monkeypatch):
+    """Brain.read_focus_now converts the executor's read with read_element,
+    which takes what makes an element named from the reader module
+    (input_focus.names_element) rather than testing the role itself."""
+    from freefall.act.input_focus import names_element
+    from freefall.brain import loop
+    from freefall.brain.loop import read_element
+
+    assert loop.names_element is names_element
+    assert read_element({"focus_role": "", "focus_name": "desktop", "focus_editable": "false"}) is None
+    assert read_element({"focus_role": "AXGroup", "focus_name": "desktop"}) == {"role": "AXGroup", "title": "desktop"}
+    assert read_element(None) is None and read_element({"focus_role": 7}) is None
+    monkeypatch.setattr(loop, "names_element", lambda role: role == "AXOnlyThis")
+    assert read_element({"focus_role": "AXGroup"}) is None
+    assert read_element({"focus_role": "AXOnlyThis"}) == {"role": "AXOnlyThis"}
 
 
 def test_the_b3_type_read_in_a_password_field_asks_for_credentials_and_is_never_sent(tmp_path):
