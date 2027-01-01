@@ -1517,6 +1517,74 @@ class SessionBrain(Brain):
             return None
         return bundle
 
+    def reported_keys_app(self):
+        """The bundle id of the app keys go to as the client last reported
+        it (`keys_bundle`, else the front app's), fresh or not: where a line
+        just run went, for the sequence evidence (Brain._sequence_evidence,
+        which then checks the report that comes after the line)."""
+        s = self.executor.s
+        for key in ("keys_bundle", "frontmost_bundle"):
+            bundle = s.state.get(key)
+            if isinstance(bundle, str) and 0 < len(bundle) <= 255:
+                return bundle
+        return None
+
+    def focus_app_bundle(self, since: int = 0):
+        """The bundle id of the app the client names as having the keyboard,
+        system-wide, when it is not the app in front (client.state
+        `focus_app_bundle`: Spotlight's panel over the app in front, which
+        NSWorkspace never names), from the latest report, when the read that
+        produced it began after the command with serial `since` finished:
+        beside the bundle the report names the last command the client had
+        finished when that read began (`focus_app_after`), as ax_focus names
+        its `after_cmd`. The client keeps the bundle it last read and every
+        report republishes it until a read replaces it (its reads run on
+        their own tick, and only with Accessibility trusted), so a report
+        that arrives after a shortcut can carry a read from before it, which
+        the report's arrival time cannot show (verify 3c). The marker must
+        name a line this session sent and saw finish (`ran_serial`): a
+        line's id is allocated when its check starts, before it is sent, so
+        at check time that is strictly before the line being checked, and a
+        marker naming the line itself describes nothing that has happened
+        (verify 3d). None when absent (the app in front has the keys),
+        malformed, without the marker, read before `since`, or marked with
+        a line not sent and finished. For the send check (_sends,
+        _note_typed) only: the Return after the agent's own query is scored
+        on the type's own account (Brain._typed_into_app_search)."""
+        s = self.executor.s
+        bundle = s.state.get("focus_app_bundle")
+        if not isinstance(bundle, str) or not 0 < len(bundle) <= 255:
+            return None
+        after = _cmd_serial(s.state.get("focus_app_after"))
+        if not after or after < since or after > self.ran_serial():
+            return None
+        return bundle
+
+    def ran_serial(self) -> int:
+        """The serial of the line that just ran, the last this session sent
+        (`sent_cmd_id`), for the sequence chain and the opener; 0 when none."""
+        return _cmd_serial(self.executor.s.sent_cmd_id)
+
+    async def report_after(self, t: float):
+        """The client's report (client.state) that came after monotonic time
+        `t`, a line's result: the app in front and the app keys go to as it
+        names them, and when the app in front last changed. Waited for up to
+        FOCUS_REPORT_LAG_S, as a Drive key line waits for its front report
+        (keys_elsewhere). None when none comes (the line then asks as
+        before)."""
+        s = self.executor.s
+        deadline = time.monotonic() + FOCUS_REPORT_LAG_S
+        while getattr(s, "state_t", 0.0) <= t:
+            if time.monotonic() >= deadline or self._stopping():
+                return None
+            await asyncio.sleep(0.05)
+        return dict(
+            app=s.state.get("frontmost_app"),
+            bundle=s.state.get("frontmost_bundle"),
+            keys=s.state.get("keys_bundle"),
+            front_changed_t=getattr(s, "front_changed_t", 0.0),
+        )
+
     def _note_focus_moved(self):
         if self._keys_refused:
             # keys_elsewhere refused the line: it was never posted, so focus

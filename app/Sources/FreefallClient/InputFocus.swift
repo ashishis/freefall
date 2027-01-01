@@ -44,10 +44,13 @@ struct FocusedInput {
     /// focused window (`AXSearch.inWindowBehind`): the app names it focused
     /// after AX focus, but keys go to the window in front. True when unknown.
     var inFrontWindow: () -> Bool
+    /// The process the input belongs to: the app the keys are delivered to
+    /// (`typed_bundle`, Executor.deliveredBundle). nil when unknown.
+    var pid: pid_t?
 
     init(role: String, subrole: String = "", editable: Bool, isSecure: Bool = false, frame: CGRect? = nil,
          name: String = "", readValue: @escaping () -> String? = { nil }, readWebText: (() -> String?)? = nil,
-         inFrontWindow: @escaping () -> Bool = { true })
+         inFrontWindow: @escaping () -> Bool = { true }, pid: pid_t? = nil)
     {
         self.role = role
         self.subrole = subrole
@@ -58,12 +61,14 @@ struct FocusedInput {
         self.readValue = readValue
         self.readWebText = readWebText
         self.inFrontWindow = inFrontWindow
+        self.pid = pid
     }
 
     init(_ node: AXNode) {
         role = node.role
         subrole = node.subrole
         isSecure = node.isSecure
+        pid = node.pid
         // A web area takes typing only when it is Mail's compose body (an
         // empty one has no children, a value that can be set, and sits in a
         // window with the To or Subject field). A settable web area in any
@@ -142,6 +147,34 @@ extension Executor {
     /// A click older than this (seconds) does not say where text should go.
     static let pendingClickTTL: Double = 15
 
+    /// The process whose focused element HID keys reach, for the focus check
+    /// before a Drive `type`: the app Accessibility names as focused
+    /// system-wide (`focusedAppPID`; a panel such as Spotlight takes the
+    /// keyboard while another app stays in front, and NSWorkspace keeps
+    /// naming that app), never Freefall itself; else the app in front. With
+    /// no Accessibility the read in either fails closed (unverifiable).
+    func keysFocusPID() -> pid_t? {
+        if let pid = focusedAppPID(), pid > 0, pid != ownPID { return pid }
+        return frontmostPID()
+    }
+
+    /// The bundle id a type line's result names for the app its keys went
+    /// to (`typed_bundle`): the process of the input that had the keyboard.
+    /// The app in front's bundle as it is (keys_bundle names it anyway);
+    /// another process's (a panel with the keyboard: Spotlight over Finder)
+    /// only for a bundle under /System, not the data volume mounted at
+    /// /System/Volumes, which SIP keeps for Apple's own: an app could name
+    /// itself com.apple.Spotlight, but could not live there (the rule of
+    /// client.state focus_app_bundle, ClientSession.panelBundle). Never
+    /// Freefall itself; nil when the process, its bundle or its path is
+    /// unknown, or the bundle is empty or over 255 characters.
+    static func deliveredBundle(pid: pid_t?, front: pid_t?, own: pid_t, bundle: String?, url: URL?) -> String? {
+        guard let pid, pid > 0, pid != own, let bundle, !bundle.isEmpty, bundle.count <= 255 else { return nil }
+        if pid == front { return bundle }
+        guard let url, ClientSession.systemBundlePath(url.standardizedFileURL.path) else { return nil }
+        return bundle
+    }
+
     /// The focused element of an app, through Accessibility.
     static func readAXFocus(_ pid: pid_t) -> FocusRead {
         guard AXIsProcessTrusted() else { return .unreadable }
@@ -197,17 +230,31 @@ extension Executor {
             && text.unicodeScalars.allSatisfy { $0 == "\n" || !CharacterSet.controlCharacters.contains($0) }
     }
 
-    /// After typing text with line breaks: false only when the field's value
-    /// changed and kept what it had, yet a line of the text is not in it
-    /// (Notes took the line breaks of "\nbutter\n" and dropped the letters,
-    /// and the line still reported success, case real-236). A value that got
-    /// shorter (Return sent the message and emptied the box) or never changed
-    /// says nothing: nil, as for a value that cannot be read, so a line that
-    /// may have sent is never reported as not landed.
-    func linesLanded(_ text: String, before: String?, in field: FocusedInput, bundle: String? = nil) -> Bool? {
-        guard let before, !field.isSecure, typeLandWait > 0, !Self.valueHidesText(field, bundle: bundle) else { return nil }
+    /// What polling a field's value after typing text with line breaks said.
+    /// `lines`, the line's own outcome: true when every nonempty line of the
+    /// text is in the value once more than before the keys; false only when
+    /// the value changed and kept what it had, yet a line of the text is not
+    /// in it (Notes took the line breaks of "\nbutter\n" and dropped the
+    /// letters, and the line still reported success, case real-236); nil
+    /// when the value got shorter (Return sent the message and emptied the
+    /// box), never changed, or could not be read: cannot tell, so a line that
+    /// may have sent is never reported as not landed. `read`, the evidence
+    /// verdict (`typed_landed`): Executor.readBack, the one standard, on the
+    /// full text as typed, line breaks included, over the same reads; nil
+    /// when the value was never read. The per-line count governs the line
+    /// alone, never the verdict: "Chrome\nX" into an empty field that shows
+    /// "ChromeX" (the line break lost) has every line in it and the typed
+    /// text zero times, so the line passes and the verdict is false (verify
+    /// 3f).
+    struct LinesRead: Equatable {
+        var lines: Bool?
+        var read: ReadBack?
+    }
+
+    func linesLanded(_ text: String, before: String?, in field: FocusedInput, bundle: String? = nil) -> LinesRead {
+        guard let before, !field.isSecure, typeLandWait > 0, !Self.valueHidesText(field, bundle: bundle) else { return LinesRead() }
         let lines = text.split(separator: "\n").map { Self.normalizeAXText(String($0)) }.filter { !$0.isEmpty }
-        guard !lines.isEmpty else { return nil }
+        guard !lines.isEmpty else { return LinesRead() }
         let normBefore = Self.normalizeAXText(before)
         func landed(_ after: String) -> Bool {
             Set(lines).allSatisfy { line in
@@ -216,17 +263,28 @@ extension Executor {
             }
         }
         let polls = max(1, Int((typeLandWait * 1000 / 30).rounded()))
+        var out = LinesRead()
         var changed = false
         for i in 0..<polls {
             if let raw = field.readValue() {
                 let after = Self.normalizeAXText(raw)
-                if after.count < normBefore.count { return nil }  // emptied or replaced: cannot tell
-                if landed(after) { return true }
-                if after != normBefore { changed = true }
+                // The verdict: .landed once any read shows the whole text once
+                // more than before the keys; else .shown over .notSeen.
+                let read = Self.readBack(of: text, before: before, after: raw)
+                if out.read != .landed, out.read == nil || read != .notSeen { out.read = read }
+                if after.count < normBefore.count { return out }  // emptied or replaced: cannot tell, and nothing more lands
+                if out.lines != true {
+                    if landed(after) { out.lines = true } else if after != normBefore { changed = true }
+                }
+                // Done once the lines and the whole text landed. The lines
+                // alone keep the polling on: the line break is the last key
+                // out, and the field may show it a read later.
+                if out.lines == true, out.read == .landed { return out }
             }
             if i < polls - 1 { focusSleep(30_000) }
         }
-        return changed ? false : nil
+        if out.lines != true { out.lines = changed ? false : nil }
+        return out
     }
 
     /// Poll the focus of the app that gets the keys until it is an editable
@@ -306,9 +364,11 @@ extension Executor {
 
     /// The same text typed over a selection that held exactly it (Cmd+A,
     /// then the field's own text again: multi-005, real-237): the value
-    /// cannot change, so it counts when the value still holds the text.
-    /// An empty or different selection, or a value without the text, does
-    /// not count (lost keys in an append still fail).
+    /// cannot change, so the line passes when the value still holds the
+    /// text. The verdict does not (`typed_landed` false, readBack .shown):
+    /// the read-back shows no new occurrence, and cannot tell the keys from
+    /// none at all. An empty or different selection, or a value without the
+    /// text, does not count (lost keys in an append still fail).
     static func retypedSelection(_ text: String, selected: String?, after: String) -> Bool {
         guard let selected else { return false }
         let typed = normalizeAXText(text)
@@ -316,47 +376,55 @@ extension Executor {
         return normalizeAXText(after).contains(typed)
     }
 
-    /// After typing: poll the field's value until it shows the text. nil
-    /// when the value cannot be read (nothing to check). Mail's compose body
-    /// is read through its text instead (`webBefore`: that text before typing).
+    /// After typing: poll the field's value for the text (Executor.readBack,
+    /// the one standard). `.landed` as soon as a read shows one more
+    /// occurrence of the text than before the keys. Else, once the window
+    /// ends: `.shown` when a read showed the text in a changed value, or the
+    /// same text over a selection that held exactly it (the line passes, the
+    /// verdict is false); `.notSeen` when every read did neither (the line
+    /// fails); nil when the value could not be read (nothing to check). A
+    /// read midway through the keys can show the text once, as before them,
+    /// so the polling goes on for the new occurrence. Mail's compose body is
+    /// read through its text instead (`webBefore`: that text before typing).
     /// A body whose text could not be read before typing is not landed: a
     /// signature or a quoted reply may already hold the line, and without the
     /// before read that would pass as the typed text.
     func textLanded(_ text: String, before: String?, webBefore: String? = nil, in field: FocusedInput,
-                    bundle: String? = nil, selected: String? = nil) -> Bool?
+                    bundle: String? = nil, selected: String? = nil) -> ReadBack?
     {
         if let readWeb = field.readWebText, !field.isSecure, typeLandWait > 0 {
-            guard let webBefore else { return false }
+            guard let webBefore else { return .notSeen }
             return webTextLanded(text, before: webBefore, read: readWeb)
         }
         guard let before, !field.isSecure, typeLandWait > 0, !Self.valueHidesText(field, bundle: bundle) else { return nil }  // 0 turns the check off
         let polls = max(1, Int((typeLandWait * 1000 / 30).rounded()))
         var readable = false
+        var shown = false
         for i in 0..<polls {
             if let after = field.readValue() {
                 readable = true
-                // No count check: typing often replaces a selection (Cmd+L selects
-                // the whole address), so "youtube.com" over "https://www.youtube.com/"
-                // holds the text once, as before. A changed value that shows it counts.
-                if Self.didAXInsert(text, before: before, after: after, requireCountIncrease: false) { return true }
-                if Self.retypedSelection(text, selected: selected, after: after) { return true }
+                switch Self.readBack(of: text, before: before, after: after) {
+                case .landed: return .landed
+                case .shown: shown = true
+                case .notSeen: if Self.retypedSelection(text, selected: selected, after: after) { shown = true }
+                }
             }
             if i < polls - 1 { focusSleep(30_000) }
         }
-        return readable ? false : nil
+        return shown ? .shown : readable ? .notSeen : nil
     }
 
     /// Mail's compose body: its AXValue stays "" whatever it shows, so its
     /// text is polled instead. Landed only when that text shows the typed
     /// text once more than before; read but without it, or never readable,
-    /// is not landed (typed_text_not_seen), never unknown.
-    func webTextLanded(_ text: String, before: String, read: () -> String?) -> Bool {
+    /// is not seen (typed_text_not_seen), never unknown.
+    func webTextLanded(_ text: String, before: String, read: () -> String?) -> ReadBack {
         let polls = max(1, Int((typeLandWait * 1000 / 30).rounded()))
         for i in 0..<polls {
-            if let after = read(), Self.didAXInsert(text, before: before, after: after, requireCountIncrease: true) { return true }
+            if let after = read(), Self.readBack(of: text, before: before, after: after) == .landed { return .landed }
             if i < polls - 1 { focusSleep(30_000) }
         }
-        return false
+        return .notSeen
     }
 
     /// After a drive-mode click: the editable input it focused, when one

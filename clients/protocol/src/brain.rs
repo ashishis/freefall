@@ -107,6 +107,15 @@ pub struct CommandResult {
     pub at: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Client read-back: `via` and other facts. A type line's result carries
+    /// the client's own account of where its keys went, captured in the
+    /// action that delivered them: `typed_bundle` (the app of the input that
+    /// had the keyboard: the app in front's, or for a panel only a bundle
+    /// under /System) and `typed_landed` ("true" when that field then showed
+    /// one more occurrence of the text than before the keys, "false" when
+    /// read back without one, which a passing line can carry too, absent
+    /// when unreadable), beside the verified input's `focus_role`,
+    /// `focus_subrole` and `focus_name`. The verdict travels, never the text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed: Option<Map<String, Value>>,
 }
@@ -190,6 +199,19 @@ pub struct ClientState {
     /// `focus.bundle` capability, the Mac app).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keys_bundle: Option<String>,
+    /// The bundle id of the app that has the keyboard, system-wide, when it
+    /// is not the app in front (the Mac app: Spotlight's panel over the app
+    /// in front). Absent: the app in front has the keys. For the brain's
+    /// send check only: the Return after its own Spotlight query is scored
+    /// on the type result's `typed_bundle` and `typed_landed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_app_bundle: Option<String>,
+    /// cmd_id of the last command the client had finished when it began the
+    /// read that produced `focus_app_bundle`; only beside it. The brain takes
+    /// the bundle only when this names a command it sent and saw finish,
+    /// strictly before the line it is checking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_app_after: Option<String>,
     pub pointer: Point,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drive_consent: Option<bool>,

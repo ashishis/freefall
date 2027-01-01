@@ -228,12 +228,33 @@ fn subset(combo: &[&str], keys: &BTreeSet<String>) -> bool {
     combo.iter().all(|k| keys.contains(*k))
 }
 
-/// `press` or `hold` of Space or Return: it presses whatever has focus.
-pub fn is_focus_key(cmd: &Command) -> bool {
+/// gate.py `space_hotkey`: exactly Cmd+Space (Win+Space, Super+Space), which
+/// the system takes before any app: it types into no field and presses
+/// nothing that has focus, so it is its own line, like Cmd+Tab, never a
+/// Space into an unknown focus. `keys` is every key down together: the
+/// press's keys and the keys earlier lines hold (is_focus_key). Every other
+/// Space chord still presses the focus (fail closed).
+pub fn space_hotkey<'a>(keys: impl IntoIterator<Item = &'a str>) -> bool {
+    let down: BTreeSet<String> = keys.into_iter().map(unside).collect();
+    down.len() == 2 && down.contains("space") && down.contains("cmd")
+}
+
+/// `press` or `hold` of Space or Return: it presses whatever has focus. A
+/// Space hotkey (space_hotkey) presses nothing and is not one: exactly
+/// Cmd+Space with nothing else down. `held`: the keys earlier lines hold
+/// (Rules::held_keys: planned and ran, the mouse button dropped), part of
+/// the chord, so `hold option` then `press cmd+space` is Option+Cmd+Space,
+/// a press of the focus.
+pub fn is_focus_key(cmd: &Command, held: &BTreeSet<String>) -> bool {
     match cmd.verb.as_str() {
         "press" => {
-            let keys: Vec<&String> = cmd.keys.iter().flatten().collect();
-            keys.iter().any(|k| FOCUS_KEYS.contains(&k.as_str())) || return_chord(keys.iter().map(|k| k.as_str()))
+            let keys: Vec<&str> = cmd.keys.iter().flatten().map(String::as_str).collect();
+            let focus = keys.iter().any(|k| FOCUS_KEYS.contains(k));
+            let down = keys
+                .iter()
+                .copied()
+                .chain(held.iter().map(String::as_str).filter(|k| *k != "mouse"));
+            (focus && !space_hotkey(down)) || return_chord(keys.iter().copied())
         }
         "hold" => cmd.key.as_deref().is_some_and(|k| FOCUS_KEYS.contains(&k)),
         _ => false,
@@ -493,7 +514,7 @@ impl Rules {
         if on && verb == "release" && key == Some("all") && self.mouse_held(held) {
             return true; // `release all` lets go of the held mouse button too
         }
-        if on && is_focus_key(cmd) {
+        if on && is_focus_key(cmd, &self.held_keys(held)) {
             return true; // `hold return` presses the focused button like `press return`
         }
         if on && verb == "hold" && key != Some("mouse") {
@@ -676,13 +697,59 @@ mod tests {
             &["return"],
             &["shift", "return"],
         ] {
-            assert!(is_focus_key(&press(keys)), "{keys:?}");
+            assert!(is_focus_key(&press(keys), &BTreeSet::new()), "{keys:?}");
         }
         for keys in [&["control", "k"][..], &["cmd", "m"], &["m"], &["o"], &["option", "j"]] {
-            assert!(!is_focus_key(&press(keys)), "{keys:?}");
+            assert!(!is_focus_key(&press(keys), &BTreeSet::new()), "{keys:?}");
         }
         assert!(return_chord(["control", "m"]));
         assert!(!return_chord(["control"]));
+    }
+
+    #[test]
+    fn cmd_space_is_a_hotkey_not_a_focus_key() {
+        for keys in [&["cmd", "space"][..], &["space", "cmd"], &["rightcmd", "space"]] {
+            assert!(space_hotkey(keys.iter().copied()), "{keys:?}");
+            assert!(!is_focus_key(&press(keys), &BTreeSet::new()), "{keys:?}");
+        }
+        for keys in [
+            &["space"][..],
+            &["shift", "space"],
+            &["option", "space"],
+            &["control", "space"],
+            &["cmd", "option", "space"],
+            &["cmd", "shift", "space"],
+            &["cmd", "return"],
+        ] {
+            assert!(!space_hotkey(keys.iter().copied()), "{keys:?}");
+            assert!(is_focus_key(&press(keys), &BTreeSet::new()), "{keys:?}");
+        }
+    }
+
+    #[test]
+    fn cmd_space_with_another_key_held_presses_the_focus() {
+        // gate.py is_focus_key: the keys earlier lines hold are part of the
+        // chord, so only Cmd and Space down together is the hotkey. The mouse
+        // button is no key of a chord (held_keys drops it).
+        let mac = Rules::new(Platform::Macos);
+        let space = press(&["cmd", "space"]);
+        for held in [
+            &["control"][..],
+            &["option"],
+            &["shift"],
+            &["option", "shift"],
+            &["delete"],
+        ] {
+            let held: Vec<String> = held.iter().map(|k| k.to_string()).collect();
+            assert!(is_focus_key(&space, &mac.held_keys(&held)), "{held:?}");
+            assert!(mac.needs_risk_check(&space, &held), "{held:?}");
+        }
+        let none: [&str; 0] = [];
+        for held in [&none[..], &["cmd"], &["rightcmd"], &["mouse"]] {
+            let held: Vec<String> = held.iter().map(|k| k.to_string()).collect();
+            assert!(!is_focus_key(&space, &mac.held_keys(&held)), "{held:?}");
+            assert!(!mac.needs_risk_check(&space, &held), "{held:?}");
+        }
     }
 
     #[test]

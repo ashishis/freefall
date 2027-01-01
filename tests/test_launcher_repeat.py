@@ -7,7 +7,10 @@ repeat: the run asked "press return (the focused element is unknown)" on every
 turn until max_turns or Esc. The launcher's own window is not progress, so an
 identical launcher batch now counts as a repeat: it is warned after the second
 copy and the third copy is skipped, and the run stops as stuck. Nothing is
-loosened: the Return still asks every time it runs.
+loosened: the Return still asks every time it runs. (On macOS the Return
+right after the agent's own query in Spotlight is scored on that query only
+while the brain can see Spotlight open, tests/test_focus_evidence.py; this
+client reports no app in front and no focus, so the Return asks here too.)
 """
 
 import asyncio
@@ -51,7 +54,7 @@ def test_the_same_launch_every_turn_stops_as_stuck_on_turn_three(monkeypatch, pl
     assert len(provider.calls) == 3
     # The Return asked each time it ran, and the third copy never ran or asked.
     unknown_return = "press return (the focused element is unknown)"
-    assert [turn for turn, why in asked if why == unknown_return] == [1, 2]
+    assert [turn for turn, why in asked if why == unknown_return] == [1, 2], asked
     assert all(turn <= 2 for turn, _ in asked)
     assert len(returns) == 2
     assert "third attempt" in result.error

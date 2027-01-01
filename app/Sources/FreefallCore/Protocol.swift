@@ -424,6 +424,16 @@ public struct CommandResult: Codable, Equatable, Sendable {
     public var ok: Bool
     public var at: Double
     public var error: String?
+    /// Client read-back: `via` and other facts (the spec's CommandResult.observed).
+    /// A type line's result carries the client's own account of where its keys
+    /// went, captured in the action that delivered them: `typed_bundle` (the
+    /// app of the input that had the keyboard: the app in front's, or for a
+    /// panel only a bundle under /System, as `focus_app_bundle`) and
+    /// `typed_landed` ("true" when that field then showed one more occurrence
+    /// of the text than before the keys, "false" when read back without one,
+    /// which a passing line can carry too, absent when unreadable), beside
+    /// the verified input's `focus_role`, `focus_subrole` and `focus_name`.
+    /// The verdict travels, never the text.
     public var observed: JSONValue?
 
     public init(cmdID: String, ok: Bool, at: Double, error: String? = nil, observed: JSONValue? = nil) {
@@ -539,6 +549,23 @@ public struct ClientState: Codable, Equatable, Sendable {
     /// `focus.bundle`): in Background mode the app last acted on, which may
     /// be behind. The brain counts `ax_focus` only when its `bundle` is this.
     public var keys_bundle: String? = nil
+    /// The bundle id of the app Accessibility names as having the keyboard,
+    /// system-wide, when it is not the app in front: a panel that took the
+    /// keys without activating its app (Spotlight over Finder, which
+    /// NSWorkspace never names). Only a bundle under /System, which no
+    /// other app can be; never Freefall itself; never in Private mode.
+    /// Absent: the app in front has the keys, or the client cannot tell. For
+    /// the brain's send check: the Return after its own Spotlight query is
+    /// scored on the type's own account (CommandResult.observed typed_bundle,
+    /// typed_landed), never on this.
+    public var focus_app_bundle: String? = nil
+    /// cmd_id of the last command the client had finished when it began the
+    /// read that produced `focus_app_bundle`; sent only beside it. The client
+    /// keeps the bundle it last read and a report republishes it until a read
+    /// replaces it, so a report after a Cmd+Space may still carry a read from
+    /// before it: the brain takes the bundle only when this names a command
+    /// it sent and saw finish, strictly before the line it is checking.
+    public var focus_app_after: String? = nil
     public var pointer: Point
     public var ax_focus: Focus?
     /// While the app holds every frame (a password field it cannot hide,

@@ -19,7 +19,7 @@ import time
 import unicodedata
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from typing import AsyncIterator, Callable, Iterable, Protocol, TextIO
+from typing import AsyncIterator, Callable, Iterable, NamedTuple, Protocol, TextIO
 
 from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult, type_refusal
@@ -99,6 +99,7 @@ from ..safety.gate import (
     FOCUS_KEYS,
     GATE_FLOOR,
     MODIFIER_KEYS,
+    MULTILINE_REASON,
     REPORTED_FOCUS,
     SECURE_FIELD,
     TEXT_VERBS,
@@ -115,6 +116,7 @@ from ..safety.gate import (
     line_act_kinds,
     focused_button,
     has_line_break,
+    is_focus_key,
     leaves_field_at,
     pastes,
     presses_focus,
@@ -603,6 +605,36 @@ TEXT_ROLES = {
 # A client refused a line with `secure_field`: the focus is a password field,
 # or the client could not read it (it fails closed).
 SECURE_FOCUS_REASON = "always asks: credentials: the focused field is a password field, or could not be read"
+# Why a line that lands on something the screen should name is blind
+# (Brain._table_blind): no element table fits the frame, or the one read is
+# older than it.
+TABLE_UNREAD = "the element table for this frame could not be read"
+TABLE_OLDER = "the element table is older than the frame, so what the line lands on is unknown"
+# Focus evidence for common sequences (Brain._with_sequence_evidence). The
+# gate asks, whatever the confirmations setting, for a key line whose target
+# nobody could name; unattended, that ask is never answered and the run
+# dies. Three sequences the brain itself ran are evidence of the target
+# (a closed list, each judged by the gate again with the evidence as what
+# the line lands on): `type` right after Cmd+L in a browser the client
+# still reports as the app keys go to (the address bar), and a plain Return
+# or Space right after the agent typed a query into the app search it
+# opened with Cmd+Space, when the client's own account of that type says
+# its keys went into a search field of the app search itself and the field
+# then showed the query (_typed_into_app_search: the type result's
+# typed_bundle and typed_landed with the verified input's role, subrole
+# and name; a focus read after the fact shows where the keyboard is when
+# it runs, not where the typing went, verify 3d): the result for that query. Exactly
+# Cmd+Space itself, nothing else held, is a system hotkey, not a Space into
+# an unknown focus (gate.space_hotkey).
+ADDRESS_BAR_EVIDENCE = "the address bar of {app}, focused by press cmd+l just before"
+APP_SEARCH_EVIDENCE = "the app search opened by press cmd+space, with the query {query} typed just before"
+# The asks that evidence answers: the gate named no target, or the decider
+# scored the line with none. Anything named (credentials, a payment, a
+# system item, a close) asks as before.
+UNREAD_ASK_REASONS = frozenset({UNKNOWN_FOCUS, TABLE_UNREAD, TABLE_OLDER, MULTILINE_REASON})
+# Lines that neither type nor move anything: between two lines of a
+# sequence they keep it unbroken.
+SEQUENCE_PASS_VERBS = frozenset({"wait", "say", "note"})
 # Editable text roles a window of the same app can stack over (Brain._probe_back_window).
 EDIT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"}
 BACK_WINDOW_FIELD = (
@@ -849,6 +881,60 @@ def verified_focus(observed: object) -> dict | None:
     if isinstance(name, str) and name.strip():
         el["title"] = name.strip()[:80]
     return el
+
+
+@dataclass(frozen=True)
+class Delivery:
+    """A client's own account of where a `type` line's keys went, captured
+    in the action that delivered them (its result's observed fields; the
+    Mac client's Drive type path, Executor.swift): the text input it
+    verified had the keyboard right before the keys went out (`element`:
+    role, subrole and name as verified_focus builds it, editable and no
+    password field), the bundle id of that input's app (`typed_bundle`: the
+    app in front's, or for a panel with the keyboard only a bundle under
+    /System, as client.state focus_app_bundle; None when the client could
+    not name it) and whether that field's value then showed one more
+    occurrence of the typed text than before the keys (`typed_landed`: True;
+    False when read back without one, which a line that passed can carry
+    too; None when it could not be read back).
+    The name is untrusted app text, capped; the text itself never comes."""
+
+    bundle: str | None
+    element: dict
+    landed: bool | None
+
+
+def delivery(observed: object) -> Delivery | None:
+    """The `Delivery` a type line's result carries, or None when the client
+    verified no input for it (no focus_verified: an older client, a read
+    that failed, nothing editable, a password field)."""
+    if not isinstance(observed, dict) or observed.get("focus_verified") != "true":
+        return None
+    el = verified_focus(observed)
+    if el is None:
+        return None
+    subrole = observed.get("focus_subrole")
+    if isinstance(subrole, str) and subrole.strip():
+        el["subrole"] = subrole.strip()[:64]
+    bundle = observed.get("typed_bundle")
+    if not isinstance(bundle, str) or not 0 < len(bundle) <= 255:
+        bundle = None
+    landed = observed.get("typed_landed")
+    return Delivery(bundle, el, True if landed == "true" else False if landed == "false" else None)
+
+
+class RanLine(NamedTuple):
+    """A line that ran, for the sequence evidence (Brain._ran_chain): the
+    bundle id of the app its keys went to as planned or reported, when its
+    result came (monotonic), its serial, and a type line's own account of
+    where its keys went (Delivery; None for other lines, and for a type the
+    client did not account for)."""
+
+    cmd: Command
+    app: str | None
+    t: float
+    serial: int
+    typed: Delivery | None = None
 
 
 @dataclass
@@ -1713,6 +1799,14 @@ APP_SEARCH_APPS = {
     "windows": re.compile(r"^(search|searchhost|searchapp|start|startmenuexperiencehost)(\.exe)?$", re.IGNORECASE),
     "linux": re.compile(r"^(gnome-shell|plasmashell|krunner)$", re.IGNORECASE),
 }
+# The app search by the bundle id of the app the client names as having the
+# keyboard, system-wide, when it is not the app in front (client.state
+# focus_app_bundle). Spotlight's panel takes the keys without becoming the
+# app in front, so the Mac client never names it in frontmost_app: this is
+# how it shows Spotlight open. Whole bundle ids, case aside, never names;
+# the client reports one only for a bundle under /System, where no other
+# app can be (ClientSession.panelBundle).
+APP_SEARCH_BUNDLES = {"macos": "com.apple.spotlight"}
 # Linux desktops where Super (and Alt+F2) opens an app search. i3, sway,
 # niri and the rest open nothing unless the user binds it.
 LAUNCHER_DESKTOPS = frozenset({"GNOME", "KDE"})
@@ -2998,6 +3092,17 @@ class Brain:
         # "address" (a browser's address bar), "" (neither). Only a hint:
         # `_opener_seen` decides whether it is open.
         self._in_opener = ""
+        # The serial of the shortcut that opened it (ran_serial): the client's
+        # report of the app search with the keyboard counts only from a read
+        # after that shortcut finished, never one carried over from before it.
+        self._opener_serial = 0
+        # The last lines that ran, oldest first (RanLine: the line, the bundle
+        # id of the app its keys went to as planned or reported, when its
+        # result came, its serial, and a type's own account of where its keys
+        # went), for the sequence evidence (_sequence_evidence). A line that
+        # failed, was refused or skipped breaks it; waits and says pass
+        # through.
+        self._ran_chain: list[RanLine] = []
         # After a Start-key line on Windows: when it was sent (event-loop time)
         # and the ring's change count before it; the next key line waits for
         # Start (_hold_for_start). None: no hold.
@@ -3693,6 +3798,7 @@ class Brain:
         # (a bare move that failed, a line cut by an interrupt or a replan).
         # Kept out of _turn_not_run, which recover.py reads to judge lines.
         self._turn_unrun = True
+        self._ran_chain.clear()  # the lines before it are no sequence with the lines after
         if moves_focus(cmd):
             self._focus = None
             self._verified_focus = None
@@ -4925,6 +5031,18 @@ class Brain:
         report counts."""
         return None
 
+    def reported_keys_app(self) -> str | None:
+        """The bundle id of the app keys go to as the client last reported
+        it, fresh or not (SessionBrain); None here."""
+        return None
+
+    async def report_after(self, t: float) -> dict | None:
+        """The client's report that came after monotonic time `t` (a line's
+        result), waited for briefly (SessionBrain): the app in front (`app`,
+        `bundle`), the app keys go to (`keys`) and when the app in front
+        last changed (`front_changed_t`). None here and when none comes."""
+        return None
+
     async def _with_reported_app(self, cmd: Command, verdict, frame, context: str, plan: dict | None):
         """The forced unknown-focus ask with no planned app (a line planned
         before this one may have brought another app forward, keeps_app, so
@@ -5074,7 +5192,7 @@ class Brain:
             plan is None
             or verdict.action == "deny"
             or id(cmd) in self._expect_focus
-            or not presses_focus(cmd)
+            or not presses_focus(cmd, plan.get("held", ()))
             or self._client_stale
             or self.client_focus() is not None
         ):
@@ -5095,6 +5213,150 @@ class Brain:
         self._log("fresh_read_verdict", verb=cmd.verb, before=verdict.action, after=out.action, reason=out.reason[:120])
         return out
 
+    # ------------------------------------------- focus evidence for sequences
+    def _note_ran(self, cmd: Command, res: ExecResult, plan: dict | None) -> None:
+        """Keep the last lines that ran for the sequence evidence
+        (`_ran_chain`): a line that ran, with the app its keys went to (as
+        planned, else as the client reports it now), the time its result
+        came and, for a type, the client's own account of where its keys
+        went (`delivery`, from the result). A line that failed breaks the
+        chain (a refused or skipped one does in _not_run); a wait, say or
+        note passes through."""
+        if cmd.verb in SEQUENCE_PASS_VERBS:
+            return
+        if res.error is not None:
+            self._ran_chain.clear()
+            return
+        app = (plan or {}).get("app") or self.reported_keys_app()
+        typed = delivery(res.observed) if cmd.verb == "type" else None
+        self._ran_chain.append(
+            RanLine(cmd, app if isinstance(app, str) else None, time.monotonic(), self.ran_serial(), typed)
+        )
+        del self._ran_chain[:-3]
+
+    def _unread_ask(self, cmd: Command, verdict: Verdict) -> bool:
+        """The ask a line gets because nobody could name what it lands on:
+        the gate's unknown-focus or unread-table reason, the line-break rule
+        on a field nobody named, or a risk score for a line with no target
+        (forced or not). Not one where a read found something (Verdict.other,
+        or the line carries a read), and not a named reason (credentials, a
+        payment, a system item, a close): those ask as before."""
+        if verdict.action != "confirm" or verdict.other or id(cmd) in self._expect_focus:
+            return False
+        reason = verdict.reason.removeprefix("always asks: ")
+        return reason in UNREAD_ASK_REASONS or reason.startswith("risk ")
+
+    async def _sequence_evidence(self, cmd: Command) -> str:
+        """What `cmd` lands on, in words, from the lines the brain itself
+        just ran (`_ran_chain`), or "". A closed list of two sequences:
+
+        - `type` right after `press cmd+l` (Control+L off macOS) that ran in
+          a browser (the app its keys went to, as planned or as the client
+          reported it then), when the client's report after the Cmd+L names
+          that same browser as the app keys go to and no other app came
+          forward since: the address bar (ADDRESS_BAR_EVIDENCE). A typed Tab
+          or Escape leaves the bar: no evidence.
+        - a plain Return or Space right after `press cmd+space` then `type`
+          of a one-line query, with the app search still what has the keys
+          (`_in_opener`), when the client's own account of that type says
+          its keys went into a search field of the app search itself and
+          that field then showed the query (`_typed_into_app_search`: the
+          type result's typed_bundle and typed_landed with the verified
+          input's role, subrole and name): the search's result for that
+          query (APP_SEARCH_EVIDENCE). No focus read after the fact counts
+          here, however fresh: it shows where the keyboard is when it runs,
+          not where the typing went (verify 3d). A query with a line break
+          already opened what it found: no evidence.
+
+        Nothing with a key held, and never for element lines (they carry
+        their element). Fails closed: any error is no evidence."""
+        try:
+            return await self._sequence_check(cmd)
+        except Exception:
+            return ""
+
+    async def _sequence_check(self, cmd: Command) -> str:
+        v, a = cmd.verb, cmd.args
+        chain = self._ran_chain
+        if not chain or self.gate.held or v not in ("type", "press"):
+            return ""
+        platform = resolve_platform(self.cfg.platform)
+        last = chain[-1]
+        if v == "type":
+            bar = {"cmd", "l"} if platform == "macos" else {"control", "l"}
+            if last.cmd.verb != "press" or chord_keys(last.cmd.args["keys"]) != bar or leaves_field_at(a["text"]) >= 0:
+                return ""
+            if not isinstance(last.app, str) or not _gate.floor_bar_browser(last.app):
+                return ""
+            report = await self.report_after(last.t)
+            if not isinstance(report, dict):
+                return ""
+            front = report.get("keys") or report.get("bundle")
+            if not isinstance(front, str) or front.casefold() != last.app.casefold():
+                return ""
+            if float(report.get("front_changed_t") or 0.0) > last.t:
+                return ""  # another app came forward after the Cmd+L
+            return ADDRESS_BAR_EVIDENCE.format(app=last.app)
+        if platform != "macos" or len(chain) < 2 or chord_keys(a["keys"]) not in ({"return"}, {"space"}):
+            return ""
+        opener = chain[-2].cmd
+        if opener.verb != "press" or chord_keys(opener.args["keys"]) != {"cmd", "space"} or last.cmd.verb != "type":
+            return ""
+        query = last.cmd.args["text"]
+        if not query.strip() or has_line_break(query) or leaves_field_at(query) >= 0 or self._in_opener != "app":
+            return ""
+        # Where the query went is what the client captured while typing it
+        # (RanLine.typed), never a focus read after the fact: a read shows
+        # where the keyboard is when it runs, and Spotlight can close under
+        # the shortcut and reopen on its own between the query and the read
+        # (verify 3d). The keys went into a search field of the app search
+        # itself, and that field then showed the query.
+        if not self._typed_into_app_search(last.typed):
+            return ""
+        return APP_SEARCH_EVIDENCE.format(query=quote(query[:80]))
+
+    def _typed_into_app_search(self, typed: Delivery | None) -> bool:
+        """The client's account of a type line says its keys went into a
+        single-line search field (is_search_field: the search role or
+        subrole the gate knows, or a name such as "Spotlight Search") of the
+        app search's own bundle (APP_SEARCH_BUNDLES, as the client names it
+        under the /System rule), and that field then showed one more
+        occurrence of the typed text than before the keys. Anything less is
+        no: no account, another app or none named, a plain field, no
+        read-back or one without a new occurrence (the text there already,
+        or typed over a selection that held it: verify 3e)."""
+        if typed is None or typed.landed is not True or not self._app_search_panel(typed.bundle):
+            return False
+        role = str(typed.element.get("role") or "")
+        return role in _gate.SINGLE_LINE_ROLES and is_search_field(typed.element)
+
+    async def _with_sequence_evidence(self, cmd: Command, verdict: Verdict, frame, context: str, plan: dict | None):
+        """A line that asks because nobody could name what it lands on
+        (_unread_ask), once the lines the brain itself just ran say what it
+        lands on (_sequence_evidence): the gate judges the line again with
+        that as its target and no blind read, every rule included (a typed secret,
+        a Tab in the text, a risky query word all ask as before), and the
+        new verdict stands. The first score was made with no target at all,
+        so it is not kept over the new one. Unchanged without a plan or
+        evidence."""
+        if plan is None or not self._unread_ask(cmd, verdict):
+            return verdict
+        evidence = await self._sequence_evidence(cmd)
+        if not evidence or self._stopping():
+            return verdict
+        again = await self.gate.assess(cmd, frame, context, **{**plan, "blind": "", "under": evidence})
+        if again.action == "allow" and not again.reason:
+            again = replace(again, reason=evidence)
+        self._log(
+            "sequence_evidence",
+            verb=cmd.verb,
+            before=verdict.action,
+            forced=verdict.force,
+            after=again.action,
+            reason=again.reason[:120],
+        )
+        return again
+
     def needs_focus(self, cmd: Command) -> bool:
         """The gate reads keyboard focus for this line (_plan's focus
         targets): Space or Return (or a chord that submits like it, as
@@ -5102,8 +5364,7 @@ class Brain:
         v, a = cmd.verb, cmd.args
         held = self._planned_held
         if v == "press":
-            keys = set(a["keys"])
-            return bool(keys & FOCUS_KEYS) or pastes(keys) or presses_return(cmd, held)
+            return is_focus_key(cmd, held) or pastes(set(a["keys"])) or presses_return(cmd, held)
         if v == "hold":
             return a.get("key") in FOCUS_KEYS or presses_return(cmd, held)
         return v in ("type", "el_type") and any(c in a["text"] for c in " \n\r")
@@ -5177,11 +5438,10 @@ class Brain:
         # (`offscreen`): "Card number" up the page makes "Expiry date" ask.
         screen = [*self.table.elements.values(), *self.table.offscreen] if self.table is not None else []
         out: list[dict | None] = []
-        focus_key = (
-            (v == "press" and bool(set(a["keys"]) & FOCUS_KEYS))
-            or (v == "hold" and a.get("key") in FOCUS_KEYS)
-            or presses_return(cmd, held)  # Control+M, J or O submit like Return
-        )
+        # Space or Return pressed or held, with the keys held (exactly
+        # Cmd+Space with nothing else held is a hotkey and presses nothing:
+        # gate.is_focus_key), or Control+M, J or O, which submit like Return.
+        focus_key = is_focus_key(cmd, held) or presses_return(cmd, held)
         if v in ("press", "hold", "type", "el_type"):
             self._focus_at[id(cmd)] = self._focused()
         if v in ("click", "double") and "x" in a:
@@ -5336,10 +5596,11 @@ class Brain:
             self._plan_screen_moved = True
         return plan
 
-    def _secure_focus_asks(self, cmd: Command, v: Verdict) -> Verdict:
-        """Space or Return into a password field the client found (it
-        refused typing there) asks, whatever the confirmations setting."""
-        if self._secure_focus and v.action != "deny" and presses_focus(cmd):
+    def _secure_focus_asks(self, cmd: Command, v: Verdict, held: Iterable[str] = ()) -> Verdict:
+        """Space or Return (with the keys `held` by earlier lines) into a
+        password field the client found (it refused typing there) asks,
+        whatever the confirmations setting."""
+        if self._secure_focus and v.action != "deny" and presses_focus(cmd, held):
             if command_element(cmd) is None:
                 why = SECURE_FOCUS_REASON
                 if v.force:
@@ -5620,9 +5881,9 @@ class Brain:
         """Why this turn's table cannot name what a pixel line lands on, or
         "": none fits the frame, or it was read for an older frame."""
         if self.table is None:
-            return "the element table for this frame could not be read"
+            return TABLE_UNREAD
         if self._table_for is not None and self.table.frame_seq < self._table_for:
-            return "the element table is older than the frame, so what the line lands on is unknown"
+            return TABLE_OLDER
         return ""
 
     async def _let_go_before_exit(self, why: str) -> None:
@@ -7406,6 +7667,9 @@ class Brain:
             verdict = await self._with_read_focus(cmd, verdict, frame, context, plan)
             # Judged on planned focus alone after a focus-moving line: read it.
             verdict = await self._with_fresh_read(cmd, verdict, frame, context, plan)
+            # Still nobody names the target: the lines just run may (Cmd+L in
+            # a browser, a query typed into the app search).
+            verdict = await self._with_sequence_evidence(cmd, verdict, frame, context, plan)
             if self._stopping() and verdict.action != "deny":
                 # Stopped or interrupted while the gate judged this line (case
                 # real-313: the click before it opened a panel, a replan
@@ -7421,7 +7685,10 @@ class Brain:
                 self._joined_act_verdict(
                     cmd,
                     self._blind_commit_verdict(
-                        cmd, self._resend_verdict(cmd, self._secure_focus_asks(cmd, verdict), sends)
+                        cmd,
+                        self._resend_verdict(
+                            cmd, self._secure_focus_asks(cmd, verdict, (plan or {}).get("held", ())), sends
+                        ),
                     ),
                     sends,
                     plan,
@@ -7564,7 +7831,10 @@ class Brain:
                 self._joined_act_verdict(
                     cmd,
                     self._blind_commit_verdict(
-                        cmd, self._resend_verdict(cmd, self._secure_focus_asks(cmd, again), sends)
+                        cmd,
+                        self._resend_verdict(
+                            cmd, self._secure_focus_asks(cmd, again, (plan or {}).get("held", ())), sends
+                        ),
                     ),
                     sends,
                     plan,
@@ -7728,6 +7998,7 @@ class Brain:
                 self._mutation_secure = secure_before or (
                     isinstance(res.observed, dict) and res.observed.get("focus_secure") == "true"
                 )
+        self._note_ran(cmd, res, plan)
         if cmd.verb in MUTATING or cmd.verb in ("move", "release"):
             self.acted.append((cmd, res))
         if cmd.verb in MUTATING or cmd.verb in draw.ALL_DRAW_VERBS:  # for the done check's table proof
@@ -9227,14 +9498,23 @@ class Brain:
             return "address" if apps and not any(CHAT_APPS.search(app) for app in apps) else ""
         return self._in_opener if (keys <= OPENER_KEYS or keys in OPENER_COMBOS) else ""
 
-    def _opener_seen(self, focused: list[dict]) -> bool:
+    def _opener_seen(self, focused: list[dict], since: int | None = None) -> bool:
         """Is the app search or address bar a shortcut opened (`_in_opener`)
         on screen now? Only when the brain can see it: what has focus (as
         planned, or as the client reports it now) is a search field, such as
         Spotlight's, Start's or a browser's address and search bar, or, for
-        the app search, the launcher itself is the app in front. A shortcut
-        that opened nothing (Super on i3, cmd+space bound to something else)
-        leaves focus in the chat box, where Return sends. Fails closed: any
+        the app search, the launcher itself is the app in front, or has the
+        keyboard while another app stays in front (Spotlight's panel, which
+        the Mac client names in client.state focus_app_bundle and never as
+        the app in front), in a read the client began after command serial
+        `since` finished (by default the shortcut that opened it,
+        `_opener_serial`: the client republishes the bundle it last read
+        until a read replaces it, and one from before the shortcut shows
+        nothing the shortcut did). A shortcut that opened nothing (Super on
+        i3, cmd+space bound to something else) leaves focus in the chat box,
+        where Return sends. For the send check (_sends, _note_typed): the
+        evidence for a Return after the agent's own query is the type's own
+        account (_typed_into_app_search), never this. Fails closed: any
         error is no."""
         if not self._in_opener:
             return False
@@ -9244,11 +9524,21 @@ class Brain:
                 return True
             if self._in_opener != "app":
                 return False
+            platform = resolve_platform(self.cfg.platform)
             front = self.frontmost_app()
-            launcher = APP_SEARCH_APPS.get(resolve_platform(self.cfg.platform))
-            return bool(launcher and isinstance(front, str) and launcher.search(front.strip()))
+            launcher = APP_SEARCH_APPS.get(platform)
+            if launcher and isinstance(front, str) and launcher.search(front.strip()):
+                return True
+            return self._app_search_panel(self.focus_app_bundle(since=self._opener_serial if since is None else since))
         except Exception:
             return False
+
+    def _app_search_panel(self, keys) -> bool:
+        """Is `keys`, the bundle id the client names for the app with the
+        keyboard while another stays in front, the app search's
+        (APP_SEARCH_BUNDLES: whole, case aside)?"""
+        bundle = APP_SEARCH_BUNDLES.get(resolve_platform(self.cfg.platform))
+        return bool(bundle and isinstance(keys, str) and keys.strip().casefold() == bundle)
 
     def _return_send(self, cmd: Command, focused: list[dict]) -> tuple[str, list[dict]] | None:
         """For Return (or Enter, held or pressed, with or without modifiers,
@@ -9401,7 +9691,12 @@ class Brain:
             self._typed_since_click = ""
         if sent:
             self._typed = self._typed_since_click = ""
-        self._in_opener = self._opener_after(cmd)
+        opener = self._opener_after(cmd)
+        if opener == "app" and self._in_opener != "app":
+            # The shortcut that opened the app search: the client's report of
+            # it with the keyboard counts only from a read after this line.
+            self._opener_serial = self.ran_serial()
+        self._in_opener = opener
 
     def _send_key(self, cmd: Command, focused: list[dict]) -> tuple[str, str, str]:
         """What a send sends: how (Return, or the click line), the app and
@@ -10628,6 +10923,22 @@ class Brain:
         """The frontmost app's name, when the client reports it (None: unknown)."""
         return None
 
+    def focus_app_bundle(self, since: int = 0) -> str | None:
+        """The bundle id of the app the client names as having the keyboard
+        now, system-wide, when it is another than the app in front
+        (client.state focus_app_bundle: Spotlight's panel over Finder), from
+        a read the client began after the command with serial `since`
+        finished and before the line being checked (the report names that
+        command, focus_app_after). For the send check only. None here, when
+        the app in front has the keys, when unknown, and when the read may
+        predate `since` or name a line not yet sent."""
+        return None
+
+    def ran_serial(self) -> int:
+        """The serial of the line that just ran (SessionBrain: the last this
+        session sent), for the sequence chain and the opener. 0 here."""
+        return 0
+
     def state_hints(self) -> list[str]:
         """Planner lines from the client's state report (none here)."""
         return []
@@ -11167,6 +11478,7 @@ class Brain:
         self._stale_noted = False
         if took_over:
             self._in_opener = ""  # the user may have moved focus
+            self._ran_chain.clear()  # and the lines before are no evidence for the lines after
             self.feedback.append("The user interrupted; re-check the screen before acting.")
             # The user acted: the still turns before it no longer count.
             self._still_streak, self._prev_turn_lines = 0, None

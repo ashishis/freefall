@@ -241,6 +241,61 @@ import Testing
         #expect(Executor.checksLines("a\nb") && !Executor.checksLines("a\tb\n") && !Executor.checksLines("\n"))
     }
 
+    /// Verify 3f: the per-line count governs the line alone. Real-236's line
+    /// that landed carries the verdict true (the note shows "\nbutter\n" once
+    /// more); one whose trailing line break the note dropped has every line
+    /// in it and not the whole text: the line passes, the verdict is false.
+    @Test func aDroppedLineBreakPassesTheLineWithoutTheVerdict() {
+        let note = Field(role: "AXTextArea", frame: Self.searchBox, name: "")
+        let ex = executor(RecordingPoster()) { .element(note.input) }
+        ex.typeLandWait = 0.06
+        var polls = 0
+        note.input.readValue = { polls += 1; return polls > 1 ? "Groceries\nmilk\n\nbutter\n" : "Groceries\nmilk\n" }
+        let landed = ex.execute(.type(text: "\nbutter\n"), mapping: Self.m)
+        #expect(landed.ok && landed.observed["typed_landed"] == "true", "\(landed.error ?? "") \(landed.observed)")
+        polls = 0
+        note.input.readValue = { polls += 1; return polls > 1 ? "Groceries\nmilk\nbutter" : "Groceries\nmilk\n" }
+        let dropped = ex.execute(.type(text: "\nbutter\n"), mapping: Self.m)
+        #expect(dropped.ok && dropped.observed["typed_landed"] == "false", "\(dropped.error ?? "") \(dropped.observed)")
+    }
+
+    /// `linesLanded` says both things apart: the line's own outcome (true,
+    /// false, or cannot tell, exactly as before) and the verdict, which is
+    /// `Executor.readBack` on the full text as typed, line breaks included.
+    @Test func linesLandedTellsTheLineFromTheVerdict() {
+        let ex = executor(RecordingPoster()) { .unreadable }
+        ex.typeLandWait = 0.06
+        func read(_ text: String, before: String, _ values: [String]) -> Executor.LinesRead {
+            var polls = 0
+            let f = Field(role: "AXTextArea", frame: Self.searchBox, name: "")
+            f.input.readValue = { defer { polls += 1 }; return values[min(polls, values.count - 1)] }
+            return ex.linesLanded(text, before: before, in: f.input)
+        }
+        // Every line, never the whole text (the line break lost): the line passes, the verdict is not true.
+        #expect(read("Chrome\nX", before: "", ["ChromeX"]) == Executor.LinesRead(lines: true, read: .notSeen))
+        // The whole text once more than before the keys: landed.
+        #expect(read("Chrome\nX", before: "", ["Chrome\nX"]) == Executor.LinesRead(lines: true, read: .landed))
+        #expect(read("Chrome\nX", before: "Chrome\nX", ["Chrome\nXChrome\nX"]) == Executor.LinesRead(lines: true, read: .landed))
+        // The lines a read before the whole text: the polling goes on for it.
+        #expect(read("hello\n", before: "draft", ["drafthello", "drafthello\n"]) == Executor.LinesRead(lines: true, read: .landed))
+        // Real-236: the line breaks arrived without the letters: the line fails; not landed.
+        #expect(read("\nbutter\n", before: "Groceries\nmilk\n", ["Groceries\nmilk\n\n\n"]) == Executor.LinesRead(lines: false, read: .notSeen))
+        // A dropped line break: "butter" is there once more, the whole text is not.
+        #expect(read("\nbutter\n", before: "Groceries\nmilk\n", ["Groceries\nmilk\nbutter"]) == Executor.LinesRead(lines: true, read: .notSeen))
+        // Shorter (sent and cleared) or unchanged: the line cannot tell; read back without the text.
+        #expect(read(" hello\n", before: "draft", [""]) == Executor.LinesRead(lines: nil, read: .notSeen))
+        #expect(read("a\nb", before: "a\nb", ["a\nb"]) == Executor.LinesRead(lines: nil, read: .notSeen))
+        // The lines landed, then the field cleared (Return sent the message): the line passes; the text
+        // was shown once more before the send, so the verdict stands on that read.
+        #expect(read("hello\n", before: "draft", ["drafthello\n", ""]) == Executor.LinesRead(lines: true, read: .landed))
+        #expect(read("hello\n", before: "draft", ["drafthello", ""]) == Executor.LinesRead(lines: true, read: .notSeen))
+        // Never read: no verdict. The value before unknown: nothing to compare.
+        let unread = Field(role: "AXTextArea", frame: Self.searchBox, name: "")
+        unread.input.readValue = { nil }
+        #expect(ex.linesLanded("a\nb", before: "", in: unread.input) == Executor.LinesRead(lines: nil, read: nil))
+        #expect(ex.linesLanded("a\nb", before: nil, in: unread.input) == Executor.LinesRead(lines: nil, read: nil))
+    }
+
     /// Cases multi-005 and real-237: Cmd+A, then the field's own text typed
     /// again. The value cannot change, so it lands when the selection held
     /// exactly that text and the value still shows it.
