@@ -190,6 +190,11 @@ pub struct ClientState {
     /// `focus.bundle` capability, the Mac app).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keys_bundle: Option<String>,
+    /// The bundle id of the app that has the keyboard, system-wide, when it
+    /// is not the app in front (the Mac app: Spotlight's panel over the app
+    /// in front). Absent: the app in front has the keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_app_bundle: Option<String>,
     pub pointer: Point,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drive_consent: Option<bool>,

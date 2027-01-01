@@ -209,6 +209,11 @@ public final class ClientSession {
     var appForAX: (String?, ProcessIdentity?) -> NSRunningApplication? = { AXSearch.app(target: $0, bound: $1) }
     /// The app in front, named in client.state. Replaceable in tests.
     var frontmostApp: () -> NSRunningApplication? = { Apps.frontmost }
+    /// The app that has the keyboard, system-wide, when it is another than
+    /// the one in front (client.state `focus_app_bundle`): its bundle id,
+    /// else nil (`focusAppBundle`). Read off the main thread with the focus
+    /// reads. Replaceable in tests.
+    var readFocusApp: (pid_t?) -> String? = { ClientSession.focusAppBundle(frontPID: $0) }
     var processByName: (String) -> pid_t? = { ScreenCapturer.targetProcess($0)?.processIdentifier }
     /// Private mode with no process bound yet (capture not started) or any
     /// more (it stopped): AX answers and state reports read no process at
@@ -225,6 +230,7 @@ public final class ClientSession {
     var lastFocus: (role: String, title: String, context: String, chrome: Bool?)?
     var lastFocusAfter: String?  // the last command run when `lastFocus` was read
     var lastFocusBundle: String?  // the bundle id of the app `lastFocus` was read in
+    var lastFocusApp: String?  // the app with the keyboard when it is not the app in front (`readFocusApp`)
     var lastRanCmd: String?  // cmd_id of the last command this client finished
     var lastFinishedAt: Double?  // session clock, when `lastRanCmd` finished
     /// The companion parked in a corner for the command in flight (`moveOwnPill`).
@@ -1497,6 +1503,42 @@ public final class ClientSession {
         return bundle
     }
 
+    /// The bundle id client.state names for the app with the keyboard
+    /// (`focus_app_bundle`): the app Accessibility names as the focused
+    /// application system-wide (`MailBodyFocus.systemFocusedAppPID`), when
+    /// it is another process than the app in front (`panelBundle`).
+    /// Spotlight's panel takes the keys without activating its app, so
+    /// NSWorkspace keeps naming the app that was in front and a focus read
+    /// in that app finds nothing: this is how the brain sees Spotlight open
+    /// (Brain._opener_seen). Needs Accessibility; nil when it cannot tell.
+    static func focusAppBundle(frontPID: pid_t?) -> String? {
+        guard let pid = MailBodyFocus.systemFocusedAppPID() else { return nil }
+        let app = NSRunningApplication(processIdentifier: pid)
+        return panelBundle(focused: pid, front: frontPID, own: ProcessInfo.processInfo.processIdentifier,
+                           bundle: app?.bundleIdentifier, url: app?.bundleURL)
+    }
+
+    /// The bundle id to report for the app with the keyboard (`focused`, as
+    /// Accessibility names it): only when it is another process than the
+    /// app in front and not Freefall itself, and only a bundle under
+    /// /System (not the data volume mounted at /System/Volumes), which SIP
+    /// keeps for Apple's own: an app could name itself com.apple.Spotlight,
+    /// but could not live there. The app in front having the keys, an
+    /// unreadable path, an empty or overlong bundle id: nil.
+    static func panelBundle(focused: pid_t?, front: pid_t?, own: pid_t, bundle: String?, url: URL?) -> String? {
+        guard let focused, focused > 0, focused != own, focused != front else { return nil }
+        guard let bundle, !bundle.isEmpty, bundle.count <= 255 else { return nil }
+        guard let url, systemBundlePath(url.standardizedFileURL.path) else { return nil }
+        return bundle
+    }
+
+    /// A path SIP protects: under /System, but not the writable data volume
+    /// mounted at /System/Volumes (/System/Volumes/Data/Applications is
+    /// /Applications).
+    static func systemBundlePath(_ path: String) -> Bool {
+        path.hasPrefix("/System/") && !path.hasPrefix("/System/Volumes/")
+    }
+
     /// The bundle id of the app key lines go to (`keys_bundle`), for the
     /// brain to check that a focus report was read in that app. Over 255
     /// characters or unknown: nil, and the report counts as unknown focus.
@@ -1748,15 +1790,19 @@ public final class ClientSession {
         let after = lastRanCmd
         let bundle = app?.bundleIdentifier
         let readContainer = readFocusContainer
+        let readApp = readFocusApp
+        let frontPID = frontmostApp()?.processIdentifier
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let f = trusted ? AXSearch.focus(of: app) : nil
             let container = trusted ? readContainer(app) : nil
+            let focusApp = trusted ? readApp(frontPID) : nil
             DispatchQueue.main.async {
                 guard let self else { then(); return }
                 if trusted {
                     self.lastFocus = f
                     self.lastFocusAfter = after
                     self.lastFocusBundle = bundle
+                    self.lastFocusApp = focusApp
                     self.focusGuard.record(container, at: self.clock.now())
                 }
                 self.lastState = nil
@@ -1787,6 +1833,7 @@ public final class ClientSession {
         // a new front app still carries this read of the app before.
         if unbound {
             lastFocus = nil  // the focus of a process no longer (or not yet) shared
+            lastFocusApp = nil
         } else if AXPermission.trusted, !readingFocus {
             readingFocus = true
             let app = appForAX(config.targetApp, capturer?.bound)
@@ -1794,19 +1841,30 @@ public final class ClientSession {
             let bundle = app?.bundleIdentifier
             let readContainer = readFocusContainer
             let readMenu = readMenuSnapshot
+            // The app with the keyboard when it is not the one in front
+            // (Spotlight's panel): read with the focus. When it changed, the
+            // report goes out now, not a tick later: nothing else in the
+            // report need change (the app in front stays the same), and no
+            // activation announces a panel.
+            let readApp = readFocusApp
+            let frontPID = front?.processIdentifier
             DispatchQueue.global(qos: .utility).async { [weak self] in
                 let f = AXSearch.focus(of: app)
                 let container = readContainer(app)
                 let menu = readMenu(app)
+                let focusApp = readApp(frontPID)
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.lastFocus = f
                     self.lastFocusAfter = after
                     self.lastFocusBundle = bundle
+                    let keysMoved = self.lastFocusApp != focusApp
+                    self.lastFocusApp = focusApp
                     let t = self.clock.now()
                     self.focusGuard.record(container, at: t)
                     if let menu { self.recordMenu(menu, at: t) }
                     self.readingFocus = false
+                    if keysMoved { self.publishState(force: true) }
                 }
             }
         }
@@ -1823,6 +1881,9 @@ public final class ClientSession {
                                    hasTarget: config.isPrivate, targetPID: targetPID),
             frontPID: front?.processIdentifier, keysPID: keysPID)
         s.keys_bundle = Self.keysBundle(keysPID.flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier })
+        // Never in Private mode: keys go to the shared app's process there,
+        // never to a panel, and another app's identity is not sent.
+        s.focus_app_bundle = config.isPrivate ? nil : lastFocusApp
         s.frames_held = framesHeld?.why.rawValue
         s.frames_held_since = framesHeld?.since
         s.page_unreadable = pageUnreadable ? true : nil

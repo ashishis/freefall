@@ -539,6 +539,13 @@ public struct ClientState: Codable, Equatable, Sendable {
     /// `focus.bundle`): in Background mode the app last acted on, which may
     /// be behind. The brain counts `ax_focus` only when its `bundle` is this.
     public var keys_bundle: String? = nil
+    /// The bundle id of the app Accessibility names as having the keyboard,
+    /// system-wide, when it is not the app in front: a panel that took the
+    /// keys without activating its app (Spotlight over Finder, which
+    /// NSWorkspace never names). Only a bundle under /System, which no
+    /// other app can be; never Freefall itself; never in Private mode.
+    /// Absent: the app in front has the keys, or the client cannot tell.
+    public var focus_app_bundle: String? = nil
     public var pointer: Point
     public var ax_focus: Focus?
     /// While the app holds every frame (a password field it cannot hide,

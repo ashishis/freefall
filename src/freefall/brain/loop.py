@@ -618,8 +618,9 @@ TABLE_OLDER = "the element table is older than the frame, so what the line lands
 # the line lands on): `type` right after Cmd+L in a browser the client
 # still reports as the app keys go to (the address bar), and a plain Return
 # or Space right after the agent typed a query into the app search it
-# opened with Cmd+Space and can see open (_opener_seen: Spotlight in front,
-# or a search field with focus): the result for that query. Exactly
+# opened with Cmd+Space and can see open (_opener_seen: Spotlight has the
+# keyboard, client.state focus_app_bundle, or is in front, or a search
+# field has focus): the result for that query. Exactly
 # Cmd+Space itself, nothing else held, is a system hotkey, not a Space into
 # an unknown focus (gate.space_hotkey).
 ADDRESS_BAR_EVIDENCE = "the address bar of {app}, focused by press cmd+l just before"
@@ -1741,6 +1742,14 @@ APP_SEARCH_APPS = {
     "windows": re.compile(r"^(search|searchhost|searchapp|start|startmenuexperiencehost)(\.exe)?$", re.IGNORECASE),
     "linux": re.compile(r"^(gnome-shell|plasmashell|krunner)$", re.IGNORECASE),
 }
+# The app search by the bundle id of the app the client names as having the
+# keyboard, system-wide, when it is not the app in front (client.state
+# focus_app_bundle). Spotlight's panel takes the keys without becoming the
+# app in front, so the Mac client never names it in frontmost_app: this is
+# how it shows Spotlight open. Whole bundle ids, case aside, never names;
+# the client reports one only for a bundle under /System, where no other
+# app can be (ClientSession.panelBundle).
+APP_SEARCH_BUNDLES = {"macos": "com.apple.spotlight"}
 # Linux desktops where Super (and Alt+F2) opens an app search. i3, sway,
 # niri and the rest open nothing unless the user binds it.
 LAUNCHER_DESKTOPS = frozenset({"GNOME", "KDE"})
@@ -5181,11 +5190,12 @@ class Brain:
           or Escape leaves the bar: no evidence.
         - a plain Return or Space right after `press cmd+space` then `type`
           of a one-line query, with the app search still what has the keys
-          (`_in_opener`) and seen open (`_opener_seen`: Spotlight is the app
-          in front, or a search field has focus; the shortcut alone shows
-          nothing opened): the search's result for that query
-          (APP_SEARCH_EVIDENCE). A query with a line break already opened
-          what it found: no evidence.
+          (`_in_opener`) and seen open, in a client report that came after
+          the shortcut ran (`_opener_seen`: Spotlight has the keyboard while
+          another app stays in front, or is the app in front, or a search
+          field has focus; the shortcut alone shows nothing opened): the
+          search's result for that query (APP_SEARCH_EVIDENCE). A query with
+          a line break already opened what it found: no evidence.
 
         `focused`: what had focus when the line was planned. Nothing with a
         key held, and never for element lines (they carry their element).
@@ -5225,6 +5235,8 @@ class Brain:
         query = last.args["text"]
         if not query.strip() or has_line_break(query) or leaves_field_at(query) >= 0 or self._in_opener != "app":
             return ""
+        if await self.report_after(chain[-2][2]) is None:
+            return ""  # no report of the client's since the shortcut ran: what it opened is unseen
         if not self._opener_seen(focused):
             return ""  # the shortcut ran, but nothing on screen shows the app search open
         return APP_SEARCH_EVIDENCE.format(query=quote(query[:80]))
@@ -9405,10 +9417,12 @@ class Brain:
         on screen now? Only when the brain can see it: what has focus (as
         planned, or as the client reports it now) is a search field, such as
         Spotlight's, Start's or a browser's address and search bar, or, for
-        the app search, the launcher itself is the app in front. A shortcut
-        that opened nothing (Super on i3, cmd+space bound to something else)
-        leaves focus in the chat box, where Return sends. Fails closed: any
-        error is no."""
+        the app search, the launcher itself is the app in front, or has the
+        keyboard while another app stays in front (Spotlight's panel, which
+        the Mac client names in client.state focus_app_bundle and never as
+        the app in front). A shortcut that opened nothing (Super on i3,
+        cmd+space bound to something else) leaves focus in the chat box,
+        where Return sends. Fails closed: any error is no."""
         if not self._in_opener:
             return False
         try:
@@ -9417,9 +9431,14 @@ class Brain:
                 return True
             if self._in_opener != "app":
                 return False
+            platform = resolve_platform(self.cfg.platform)
             front = self.frontmost_app()
-            launcher = APP_SEARCH_APPS.get(resolve_platform(self.cfg.platform))
-            return bool(launcher and isinstance(front, str) and launcher.search(front.strip()))
+            launcher = APP_SEARCH_APPS.get(platform)
+            if launcher and isinstance(front, str) and launcher.search(front.strip()):
+                return True
+            keys = self.focus_app_bundle()
+            bundle = APP_SEARCH_BUNDLES.get(platform)
+            return bool(bundle and isinstance(keys, str) and keys.strip().casefold() == bundle)
         except Exception:
             return False
 
@@ -10799,6 +10818,13 @@ class Brain:
 
     def frontmost_app(self) -> str | None:
         """The frontmost app's name, when the client reports it (None: unknown)."""
+        return None
+
+    def focus_app_bundle(self) -> str | None:
+        """The bundle id of the app the client names as having the keyboard
+        now, system-wide, when it is another than the app in front
+        (client.state focus_app_bundle: Spotlight's panel over Finder). None
+        here, when the app in front has the keys, and when unknown."""
         return None
 
     def state_hints(self) -> list[str]:

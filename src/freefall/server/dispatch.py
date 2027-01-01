@@ -1529,6 +1529,17 @@ class SessionBrain(Brain):
                 return bundle
         return None
 
+    def focus_app_bundle(self):
+        """The bundle id of the app the client names as having the keyboard,
+        system-wide, when it is not the app in front (client.state
+        `focus_app_bundle`: Spotlight's panel over the app in front, which
+        NSWorkspace never names). From the latest report; the sequence
+        evidence first checks that a report came after the shortcut
+        (Brain._sequence_check, report_after). None when absent (the app in
+        front has the keys) or malformed."""
+        bundle = self.executor.s.state.get("focus_app_bundle")
+        return bundle if isinstance(bundle, str) and 0 < len(bundle) <= 255 else None
+
     async def report_after(self, t: float):
         """The client's report (client.state) that came after monotonic time
         `t`, a line's result: the app in front and the app keys go to as it

@@ -98,14 +98,17 @@ extension ClientSession {
         let after = lastRanCmd
         let bundle = app?.bundleIdentifier
         let read = readFocusNow, readContainer = readFocusContainer
+        let readApp = readFocusApp, frontPID = frontmostApp()?.processIdentifier
         focusWork.async { [weak self] in
             let f = read(app)
             let container = readContainer(app)
+            let focusApp = readApp(frontPID)
             DispatchQueue.main.async {
                 guard let self else { then(); return }
                 self.lastFocus = f
                 self.lastFocusAfter = after
                 self.lastFocusBundle = bundle
+                self.lastFocusApp = focusApp
                 self.focusGuard.record(container, at: self.clock.now())
                 self.publishState(force: true)
                 then()

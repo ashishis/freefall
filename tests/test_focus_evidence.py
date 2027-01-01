@@ -13,8 +13,10 @@ vouch for are scored on their evidence instead:
     still counts as a press of the focus.
 (c) A plain Return or Space right after the agent's own typing into the app
     search it opened with Cmd+Space, while the brain can see that search
-    is open (Spotlight in front, or a search field with focus): the typed
-    query is the target.
+    is open: the typed query is the target. The Mac client shows it open by
+    naming Spotlight as the app that has the keyboard while another app
+    stays in front (client.state focus_app_bundle); a search field with
+    focus, or the launcher itself in front, count as before.
 
 What does not change: a password field the client reports still forces,
 an unreadable focus outside the three classes still forces, and the
@@ -157,12 +159,19 @@ async def state(ws, app="Safari", bundle=SAFARI, **extra):
     await send(ws, "client.state", held=[], frontmost_app=app, frontmost_bundle=bundle, keys_bundle=bundle, **extra)
 
 
+async def report(ws, r):
+    """One client.state from a (name, bundle[, other fields]) report."""
+    name, bundle, *extra = r
+    await state(ws, name, bundle, **(extra[0] if extra else {}))
+
+
 def drive(monkeypatch, lines, after=None, refuse=None, first=("Safari", SAFARI), task=TASK, settle=0.05):
     """A Drive session on a Mac client whose focus reads fail: the planner
     writes `lines`, every line is acked ok (or refused with the error
     `refuse[line]`), and after each ack the client reports `after(line)`
-    (an (app name, bundle id) pair; None keeps the first report) with no
-    focus. Returns (lines sent, confirm requests, safety.finished events).
+    (an (app name, bundle id) pair, with any other client.state fields as
+    a third item; None keeps the first report; False sends no report) with
+    no focus. Returns (lines sent, confirm requests, safety.finished events).
     Unattended: a confirm request the client may auto-approve is answered
     yes; a forced one (auto_confirm_allowed False) nobody can answer, so it
     is answered no and ends the run."""
@@ -175,7 +184,7 @@ def drive(monkeypatch, lines, after=None, refuse=None, first=("Safari", SAFARI),
         caps = ["ax.elements"]  # the Mac client reads element tables (Drive: by capability)
         async with client("drive", platform="macos", drive_consent=True, capabilities=caps) as (ws, s):
             s.cfg.provider = "openrouter:test/planner"
-            await state(ws, *first)
+            await report(ws, first)
             # With a table for the frame, a key line with no named focus is a
             # blind read, which asks whatever the confirmations setting.
             text = dict(n=1, role="AXStaticText", title="Welcome", x=4, y=10, w=40, h=6)
@@ -205,8 +214,9 @@ def drive(monkeypatch, lines, after=None, refuse=None, first=("Safari", SAFARI),
                         result = dict(cmd_id=c["cmd_id"], at=1, ok=error is None, error=error or "")
                         await send(ws, "computer.command.results", results=[result])
                         await asyncio.sleep(settle)  # after the brain noted the line that moved focus
-                        report = after(c["line"]) if after else None
-                        await state(ws, *(report or first))
+                        r = after(c["line"]) if after else None
+                        if r is not False:
+                            await report(ws, first if r is None else r)
 
     asyncio.run(go())
     return sent, asked, finished
@@ -286,13 +296,31 @@ def test_cmd_space_with_option_held_by_the_line_before_still_forces(monkeypatch)
 
 # (b) + (c) the app search
 SEARCH = ["press cmd+space", 'type "Chrome"', "press return"]
-# The Mac client names the app in front as NSWorkspace does: Spotlight, while
-# it is open. The brain's own visibility check (Brain._opener_seen) reads it.
-SPOTLIGHT = ("Spotlight", "com.apple.Spotlight")
+# What the Mac client reports while Spotlight is open (Basics Bench run 1 in
+# the Tart VM, build ebec1b9, and the client's own reporting code):
+# Spotlight's panel takes the keyboard without activating its app, so
+# NSWorkspace still names the app that was in front (client.state
+# frontmost_app, frontmost_bundle and keys_bundle: Finder here, never
+# "Spotlight"), and the client reads ax_focus in that app, where nothing has
+# focus (no ax_focus at all). What does show Spotlight open is the app
+# Accessibility names as having the keyboard, system-wide, when it is not
+# the app in front: the client reports its bundle id as client.state
+# focus_app_bundle (ClientSession.panelBundle, a bundle under /System only),
+# and the brain's visibility check reads it (Brain._opener_seen,
+# APP_SEARCH_BUNDLES).
+SPOTLIGHT_BUNDLE = "com.apple.Spotlight"
+FINDER_FRONT = ("Finder", FINDER)
+SPOTLIGHT_KEYS = ("Finder", FINDER, {"focus_app_bundle": SPOTLIGHT_BUNDLE})
 
 
-def test_return_after_the_agents_own_query_in_the_app_search_is_scored_on_the_query(monkeypatch):
-    sent, asked, finished = drive(monkeypatch, SEARCH, first=SPOTLIGHT)
+def spotlight_after(line):
+    """The client's report after each line of the sequence: Finder stays in
+    front, and from the shortcut on Spotlight has the keyboard."""
+    return SPOTLIGHT_KEYS
+
+
+def test_return_after_the_agents_own_query_in_spotlight_is_scored_on_the_query(monkeypatch):
+    sent, asked, finished = drive(monkeypatch, SEARCH, first=FINDER_FRONT, after=spotlight_after)
     assert sent == SEARCH and asked == [], asked
     ret = [f for f in finished if f["outcome"] == "allow" and "cmd+space" in f["reason"]]
     assert ret and '"Chrome"' in ret[0]["reason"], finished
@@ -300,37 +328,79 @@ def test_return_after_the_agents_own_query_in_the_app_search_is_scored_on_the_qu
 
 def test_a_return_in_an_app_search_the_client_never_shows_open_still_forces(monkeypatch):
     """The shortcut having run is no evidence the app search opened: it may
-    be bound to something else, or have closed. Only the brain's visibility
-    check (Spotlight in front, or a search field with focus) lets the
-    typed query stand for the Return's target; the client here names
-    Finder in front throughout and reads no focus."""
-    sent, asked, finished = drive(monkeypatch, SEARCH, first=("Finder", FINDER))
+    be bound to something else, or have closed. The client here names Finder
+    in front throughout, reads no focus and names no other app with the
+    keyboard: the same shape as above, without Spotlight."""
+    sent, asked, finished = drive(monkeypatch, SEARCH, first=FINDER_FRONT)
     assert sent == SEARCH[:2] and len(forced(asked)) == 1, (sent, asked)
     assert UNKNOWN_FOCUS in asked[0]["summary"]
     assert not [f for f in finished if f["outcome"] == "allow" and "cmd+space" in f["reason"]], finished
 
 
-def test_space_after_the_agents_own_query_in_the_app_search_is_scored_the_same(monkeypatch):
+def test_spotlight_dismissed_after_the_query_gives_no_evidence_for_the_return(monkeypatch):
+    # Spotlight had the keyboard after the shortcut, but the report after the
+    # query says the keyboard is Finder's again (Escape, or a click away):
+    # the Return presses whatever Finder has focused, which nobody named.
+    sent, asked, _ = drive(
+        monkeypatch,
+        SEARCH,
+        first=FINDER_FRONT,
+        after=lambda line: SPOTLIGHT_KEYS if "cmd+space" in line else FINDER_FRONT,
+    )
+    assert sent == SEARCH[:2] and len(forced(asked)) == 1, (sent, asked)
+
+
+def test_spotlight_open_before_the_shortcut_and_closed_by_it_gives_no_evidence(monkeypatch):
+    # The shortcut toggles: Spotlight was open (the first report names it),
+    # cmd+space closed it, and every report since names Finder alone. The
+    # older report is no evidence for the Return.
+    sent, asked, _ = drive(monkeypatch, SEARCH, first=SPOTLIGHT_KEYS, after=lambda line: FINDER_FRONT)
+    assert sent == SEARCH[:2] and len(forced(asked)) == 1, (sent, asked)
+
+
+def test_no_report_since_the_shortcut_gives_no_evidence(monkeypatch):
+    # A client that sent nothing after the shortcut ran, while its report
+    # before it named Spotlight: what the shortcut did is unseen. Nothing
+    # runs on that older report (Drive refuses the query for want of a fresh
+    # front report, or the Return forces).
+    sent, asked, finished = drive(monkeypatch, SEARCH, first=SPOTLIGHT_KEYS, after=lambda line: False)
+    assert "press return" not in sent or forced(asked), (sent, asked)
+    assert not [f for f in finished if f["outcome"] == "allow" and "cmd+space" in f["reason"]], finished
+
+
+@pytest.mark.parametrize(
+    "bundle",
+    ["com.apple.CharacterPaletteIM", "com.example.Spotlight", "Spotlight", "com.apple.Spotlight.helper"],
+    ids=["the emoji picker", "another vendor's Spotlight", "a name, not a bundle id", "a longer id"],
+)
+def test_another_app_with_the_keyboard_is_no_app_search(monkeypatch, bundle):
+    # Only Spotlight's own bundle id counts, whole (case aside).
+    other = ("Finder", FINDER, {"focus_app_bundle": bundle})
+    sent, asked, _ = drive(monkeypatch, SEARCH, first=FINDER_FRONT, after=lambda line: other)
+    assert sent == SEARCH[:2] and len(forced(asked)) == 1, (sent, asked)
+
+
+def test_space_after_the_agents_own_query_in_spotlight_is_scored_the_same(monkeypatch):
     lines = ["press cmd+space", 'type "Google"', "press space"]
-    sent, asked, _ = drive(monkeypatch, lines, first=SPOTLIGHT)
+    sent, asked, _ = drive(monkeypatch, lines, first=FINDER_FRONT, after=spotlight_after)
     assert sent == lines and asked == [], asked
 
 
 def test_a_return_chord_after_the_query_still_forces(monkeypatch):
     lines = ["press cmd+space", 'type "Chrome"', "press cmd+return"]
-    sent, asked, _ = drive(monkeypatch, lines, first=SPOTLIGHT)
+    sent, asked, _ = drive(monkeypatch, lines, first=FINDER_FRONT, after=spotlight_after)
     assert sent == lines[:2] and len(forced(asked)) == 1, asked
 
 
 def test_a_return_in_the_app_search_with_no_query_typed_still_forces(monkeypatch):
     lines = ["press cmd+space", "press return"]
-    sent, asked, _ = drive(monkeypatch, lines, first=SPOTLIGHT)
+    sent, asked, _ = drive(monkeypatch, lines, first=FINDER_FRONT, after=spotlight_after)
     assert sent == lines[:1] and len(forced(asked)) == 1, asked
 
 
 def test_a_line_between_the_query_and_the_return_breaks_the_sequence(monkeypatch):
     lines = ["press cmd+space", 'type "Chrome"', "press down", "press return"]
-    sent, asked, _ = drive(monkeypatch, lines, first=SPOTLIGHT)
+    sent, asked, _ = drive(monkeypatch, lines, first=FINDER_FRONT, after=spotlight_after)
     assert sent == lines[:3] and len(forced(asked)) == 1, asked
 
 
@@ -338,6 +408,6 @@ def test_a_query_with_a_line_break_gives_no_evidence_for_the_return_after_it(mon
     # The typed Return already opened what the query found: the next Return
     # presses whatever has focus in the app that opened.
     lines = ["press cmd+space", 'type "Chrome\\n"', "press return"]
-    sent, asked, _ = drive(monkeypatch, lines, first=SPOTLIGHT)
+    sent, asked, _ = drive(monkeypatch, lines, first=FINDER_FRONT, after=spotlight_after)
     assert "press return" not in sent, sent
     assert forced(asked), asked
