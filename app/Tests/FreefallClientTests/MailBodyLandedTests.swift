@@ -22,6 +22,7 @@ import Testing
     func executor(_ poster: RecordingPoster, focus: FocusedInput) -> Executor {
         let ex = Executor(mode: .drive, poster: poster)
         ex.frontmostPID = { 42 }
+        ex.focusedAppPID = { 42 }  // Accessibility names the app in front as the one with the keyboard
         ex.readFocus = { _ in .element(focus) }
         ex.readElementAt = { _, _ in .element(focus) }
         ex.focusSleep = { _ in }

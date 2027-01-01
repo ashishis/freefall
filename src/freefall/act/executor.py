@@ -167,14 +167,28 @@ class Executor:
             self.release_all()
         res.posted_t = self.clock.now()
         res.injected = self.live and res.error is None
-        if typing is not None and res.error is None:
+        if typing is not None and res.error is None and self._delivered(res):
             res.observed = await self._attest(cmd.args.get("text", ""), typing)
         return res
 
+    def _delivered(self, res: ExecResult) -> bool:
+        """This action's keys went out to the OS: every event of the line was
+        posted (no stop, no interruption: `res.error` is None) through a
+        backend that delivers its events (`delivers_input`: QuartzBackend,
+        WindowsBackend; a dry run or a guide records them and delivers
+        nothing), and a key was among them. Only then is there an account of
+        where they went (verify 3j): a field's value changing while nothing
+        was posted is no delivery."""
+        if not getattr(self.backend, "delivers_input", False):
+            return False
+        return any(ev.kind in ("unicode", "key_down") for ev in res.events)
+
     def _focus_check(self, cmd: Command) -> tuple[bool, _Typing | None]:
-        """Whether `cmd` is refused (a password field, Secure Input, a focus
-        that cannot be read, a browser naming none) and, for a type into a
-        verified text input, what its account is read on."""
+        """Whether `cmd` is refused (a password field, a focus that cannot
+        be read, a browser naming none, no element named under Secure Input:
+        input_focus.secure_or_unread) and, for a type into a verified text
+        input, what its account is read on. An unknown keys focus (no app
+        named) types as before the reader, with no account."""
         pid, read = self.focus.read_keys_focus()
         if secure_or_unread(read, secure_input=self.focus.secure_input_on(), browser=self.focus.is_browser(pid)):
             return True, None
@@ -185,13 +199,34 @@ class Executor:
         before = el.read_value() if checks_landing(text) else None
         return False, _Typing(el, before, self.focus.delivered_bundle(el.pid if el.pid is not None else pid))
 
+    def field_with_keys(self) -> dict[str, str] | None:
+        """The field that has the keyboard now, as the reader names it, in
+        the shape of a type line's account without focus_verified or
+        typed_landed (FocusedInput.report plus typed_bundle): the brain's
+        confirming read at a Return after a pass-through line, which checks
+        that the field the type's account named still has the keys
+        (Brain._same_field_now). None without a reader or when no element
+        can be named. Never a value."""
+        if self.focus is None:
+            return None
+        pid, read = self.focus.read_keys_focus()
+        el = read.element
+        if el is None:
+            return None
+        observed = el.report()
+        bundle = self.focus.delivered_bundle(el.pid if el.pid is not None else pid)
+        if bundle:
+            observed["typed_bundle"] = bundle
+        return observed
+
     async def _attest(self, text: str, typing: _Typing) -> dict[str, str]:
         """The client's own account of where a type line's keys went
-        (Executor.swift Drive type path): the verified input's report,
-        typed_bundle, and typed_landed from polling the same element's value
-        (landed once any read shows one more occurrence of the whole text;
-        "false" when read back without one; absent when never read back or
-        not read before). Never the text."""
+        (Executor.swift Drive type path), once they went out (`_delivered`):
+        the verified input's report, typed_bundle, and typed_landed from
+        polling the same element's value (landed once any read shows one
+        more occurrence of the whole text; "false" when read back without
+        one; absent when never read back or not read before). Never the
+        text."""
         observed = typing.element.report()
         observed["focus_verified"] = "true"
         if typing.bundle:

@@ -74,8 +74,15 @@ def field(values, pid=SPOTLIGHT, **kw):
     return FocusedInput(read_value=lambda: next(reads, last), **opts)
 
 
-def run(line, focus, live=True, wait=0.0, confirmed=False):
-    backend = DryRunBackend()
+class Posting(DryRunBackend):
+    """A backend that delivers its events to the OS, as the live backends say
+    of themselves (QuartzBackend, WindowsBackend): here they are recorded."""
+
+    delivers_input = True
+
+
+def run(line, focus, live=True, wait=0.0, confirmed=False, posts=True):
+    backend = Posting() if posts else DryRunBackend()
     ex = Executor(backend, SessionClock(), live=live, focus=focus)
     ex.type_land_wait = wait
     cmd = parse_line(line)
@@ -104,13 +111,39 @@ def test_return_and_space_into_a_password_field_are_refused_too(line):
     assert res.error == "secure_field" and backend.posted == []
 
 
-def test_secure_input_alone_refuses_and_a_browser_naming_nothing_alone_refuses():
-    res, _ = run("type x", FakeFocus(FINDER, FocusRead.of(field(["", "x"], pid=FINDER)), secure_input=True))
-    assert res.error == "secure_field"
-    res, _ = run("type x", FakeFocus(SAFARI, FocusRead.nothing(), browser=True))
-    assert res.error == "secure_field"
+def test_secure_input_with_a_readable_ordinary_field_proceeds_with_its_account():
+    """Verify 3j: Secure Input alone (Terminal's Secure Keyboard Entry, another
+    app taking a secret) is no secure determination while an ordinary field
+    has the keyboard; the refusal needs the focused element itself secure, or
+    no element that can be read."""
+    focus = FakeFocus(FINDER, FocusRead.of(field(["", "x"], pid=FINDER)), secure_input=True, bundle="com.apple.finder")
+    res, backend = run("type x", focus)
+    assert res.error is None and backend.posted and focus.reads == 1
+    assert res.observed["typed_bundle"] == "com.apple.finder" and res.observed["typed_landed"] == "true"
+
+
+def test_no_field_named_while_a_secret_is_taken_refuses_and_a_browser_naming_nothing_refuses():
+    res, backend = run("type x", FakeFocus(FINDER, FocusRead.nothing(), secure_input=True))
+    assert res.error == "secure_field" and backend.posted == []
+    res, backend = run("type x", FakeFocus(SAFARI, FocusRead.nothing(), browser=True))
+    assert res.error == "secure_field" and backend.posted == []
     res, backend = run("type x", FakeFocus(FINDER, FocusRead.nothing()))  # not a browser: as before, blind
     assert res.error is None and backend.posted and res.observed is None
+
+
+def test_an_unknown_keys_focus_types_blind_with_no_account_unless_a_secret_is_taken():
+    """Verify 3j: the system-wide focused-application read failed (live:
+    Spotlight open over Safari). No app's focus stands in for the keyboard's:
+    the keys go out as before the reader, with no account, and the brain
+    scores the Return after them on an unknown focus. With Secure Input on
+    nothing is posted: a secret is being taken and no field can be named."""
+    res, backend = run("type x", FakeFocus(None, FocusRead.unknown()))
+    assert res.error is None and backend.posted and res.observed is None
+    res, backend = run("type x", FakeFocus(None, FocusRead.unknown(), secure_input=True))
+    assert res.error == "secure_field" and backend.posted == [] and res.observed is None
+    for line in ("press return", "press space"):
+        res, backend = run(line, FakeFocus(None, FocusRead.unknown()))
+        assert res.error is None and backend.posted
 
 
 def test_an_unreadable_focus_refuses():
@@ -206,6 +239,17 @@ def test_text_with_a_line_break_or_tab_gets_no_verdict():
         assert res.error is None and "typed_landed" not in res.observed and res.observed["focus_verified"] == "true"
 
 
+def test_a_backend_that_posts_nothing_gives_no_attestation():
+    """Verify 3j: a backend that records instead of posting (a dry run, a
+    guide) while the field's value changes meanwhile is no delivery. The
+    account exists only when this action's keys went out through the path
+    that claims it."""
+    focus = FakeFocus(SPOTLIGHT, FocusRead.of(field(["", "TextEdit"])), bundle="com.apple.Spotlight")
+    res, backend = run("type TextEdit", focus, posts=False)
+    assert res.error is None and backend.posted and res.observed is None
+    assert focus.reads == 1  # the refusal check still ran before the keys
+
+
 def test_a_panel_outside_system_is_not_named():
     res, _ = run("type x", FakeFocus(999, FocusRead.of(field(["", "x"], pid=999)), bundle=None))
     assert "typed_bundle" not in res.observed and res.observed["typed_landed"] == "true"
@@ -231,3 +275,28 @@ def test_a_stop_during_the_type_leaves_the_account_out():
     )
     res = asyncio.run(ex.execute(parse_line("type x"), None))
     assert res.error == "stopped by kill switch" and res.observed is None
+
+
+# ------------------------------------------------------------ the field with the keys now
+def test_the_field_with_the_keys_now_is_the_accounts_shape_without_a_verdict():
+    """The brain's confirming read at a Return after a pass-through line
+    (sequence evidence classes (c) and (d)): the field with the keyboard now,
+    as the account names a field, with no focus_verified and no typed_landed."""
+    focus = FakeFocus(SPOTLIGHT, FocusRead.of(field(["TextEdit"])), bundle="com.apple.Spotlight")
+    ex = Executor(Posting(), SessionClock(), live=True, focus=focus)
+    assert ex.field_with_keys() == {
+        "focus_role": "AXTextField",
+        "focus_subrole": "AXSearchField",
+        "focus_name": "Spotlight Search",
+        "focus_id": "SpotlightSearchField",
+        "focus_editable": "true",
+        "focus_chrome": "true",
+        "typed_bundle": "com.apple.Spotlight",
+    }
+    assert focus.reads == 1
+    for read in (FocusRead.unknown(), FocusRead.nothing(), FocusRead.unreadable()):
+        assert Executor(Posting(), SessionClock(), live=True, focus=FakeFocus(SAFARI, read)).field_with_keys() is None
+    assert Executor(Posting(), SessionClock(), live=True, focus=None).field_with_keys() is None
+    desktop = FocusedInput(role="AXGroup", name="desktop", editable=False, pid=FINDER)
+    ex = Executor(Posting(), SessionClock(), live=True, focus=FakeFocus(FINDER, FocusRead.of(desktop)))
+    assert ex.field_with_keys() == {"focus_role": "AXGroup", "focus_name": "desktop", "focus_editable": "false"}

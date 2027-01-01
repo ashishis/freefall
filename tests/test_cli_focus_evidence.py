@@ -72,13 +72,23 @@ def mac(monkeypatch):
 class Sink(Executor):
     """The local executor, scripted: every line runs; a type line's result
     carries `account`; a line in `refuse` is refused `secure_field` until it
-    comes back confirmed (as the executor's focus check refuses)."""
+    comes back confirmed (as the executor's focus check refuses); `now` (a
+    dict in the account's shape without focus_verified and typed_landed, or
+    a callable giving one) is what a fresh read names as the field with the
+    keyboard, for the brain's confirming read (field_with_keys); None names
+    nothing."""
 
-    def __init__(self, clock, account=None, refuse=()):
+    def __init__(self, clock, account=None, refuse=(), now=None):
         super().__init__(DryRunBackend(), clock, live=True)
         self.account = account
         self.refuse = set(refuse)
+        self.now = now
         self.sent: list[dict] = []
+        self.confirm_reads = 0
+
+    def field_with_keys(self):
+        self.confirm_reads += 1
+        return self.now() if callable(self.now) else (dict(self.now) if self.now else None)
 
     async def execute(self, cmd, frame):
         self.sent.append({"line": cmd.raw, **cmd.args})
@@ -91,7 +101,11 @@ class Sink(Executor):
 
 
 def build(
-    tmp_path, account=None, refuse=(), task="In Safari, press Command-L, type https://example.com, then press Return"
+    tmp_path,
+    account=None,
+    refuse=(),
+    task="In Safari, press Command-L, type https://example.com, then press Return",
+    now=None,
 ):
     clock = SessionClock()
     ring = FrameRing()
@@ -104,7 +118,7 @@ def build(
         return False
 
     gate = SafetyGate(decider, platform="macos", live=True, confirm=no_terminal, confirmations=True)
-    sink = Sink(clock, account, refuse)
+    sink = Sink(clock, account, refuse, now)
     telemetry = Telemetry(tmp_path, clock, session_id="t")
     brain = Brain(
         provider=FakeProvider(script='done "x"\n'),
@@ -216,6 +230,121 @@ def test_the_evidence_names_the_app_and_the_address():
     assert "press cmd+l" in text and SAFARI in text and '"https://example.com"' in text
 
 
+# ------------------------------------------------------------ a pass-through line between the type and the Return
+def now_field(account):
+    """What a fresh read names as the field with the keys: the account's
+    shape without the verdict (Executor.field_with_keys)."""
+    return {k: v for k, v in account.items() if k not in ("focus_verified", "typed_landed")}
+
+
+B1_WAIT = ["press cmd+l", 'type "https://example.com"', "wait 500", "press return"]
+B2_WAIT = ["press cmd+space", 'type "TextEdit"', "wait 500", "press return"]
+SPOTLIGHT_TASK = "Press Command-Space, type TextEdit, then press Return"
+
+
+@pytest.mark.parametrize("between", ["wait 500", 'say "loading"', 'note "the address is typed"'])
+def test_a_pass_through_line_between_the_url_and_the_return_is_no_rescue_without_the_confirming_read(tmp_path, between):
+    """Verify 3j: `press cmd+l; type URL; wait 500; press return` was rescued
+    as if the Return followed the type. A line that posts nothing may sit
+    between them only when a fresh read at the Return confirms the same field
+    still has the keys; with nothing read there is no rescue."""
+    lines = ["press cmd+l", 'type "https://example.com"', between, "press return"]
+    brain, sink, asked, telemetry = build(tmp_path, account=SAFARI_BAR, now=None)
+    timings = dispatch(brain, lines)
+    assert [s["line"] for s in sink.sent] == lines[:3] and asked == [UNKNOWN_FOCUS]
+    assert timings[3].extra["verdict"] == "deny" and sink.confirm_reads == 1
+    ev = events(telemetry, "sequence_confirm")
+    assert ev and ev[-1]["ok"] is False and ev[-1]["read"] is False, ev
+
+
+def test_the_return_after_a_wait_is_rescued_when_the_same_field_still_has_the_keys(tmp_path):
+    brain, sink, asked, telemetry = build(tmp_path, account=SAFARI_BAR, now=now_field(SAFARI_BAR))
+    timings = dispatch(brain, B1_WAIT)
+    assert [s["line"] for s in sink.sent] == B1_WAIT and asked == [] and sink.confirm_reads == 1
+    assert timings[3].extra["verdict"] == "allow"
+    ev = events(telemetry, "sequence_confirm")
+    assert ev and ev[-1]["ok"] is True and ev[-1]["read"] is True, ev
+    ev = events(telemetry, "sequence_evidence")
+    assert ev and ev[-1]["after"] == "allow" and "address bar" in ev[-1]["reason"]
+
+
+@pytest.mark.parametrize(
+    "now",
+    [
+        now_field(SPOTLIGHT_FIELD),
+        {**now_field(SAFARI_BAR), "typed_bundle": "com.google.Chrome"},
+        {**now_field(SAFARI_BAR), "focus_chrome": "false"},
+        {**now_field(SAFARI_BAR), "focus_id": "OTHER_FIELD"},
+        {k: v for k, v in now_field(SAFARI_BAR).items() if k != "focus_id"},
+        {**now_field(SAFARI_BAR), "focus_name": "Search"},
+        {**now_field(SAFARI_BAR), "focus_role": "AXTextArea"},
+        {k: v for k, v in now_field(SAFARI_BAR).items() if k != "typed_bundle"},
+        {**now_field(SAFARI_BAR), "focus_editable": "false"},
+    ],
+    ids=[
+        "spotlight opened over safari",
+        "another browser's bar",
+        "a page field with the bar's name",
+        "another field of the chrome",
+        "no identifier read",
+        "another name",
+        "a text area",
+        "no app named",
+        "not editable",
+    ],
+)
+def test_another_field_with_the_keys_after_the_wait_is_no_rescue(tmp_path, now):
+    brain, sink, asked, _ = build(tmp_path, account=SAFARI_BAR, now=now)
+    timings = dispatch(brain, B1_WAIT)
+    assert [s["line"] for s in sink.sent] == B1_WAIT[:3] and asked == [UNKNOWN_FOCUS]
+    assert timings[3].extra["verdict"] == "deny" and sink.confirm_reads == 1
+
+
+def test_the_return_after_a_wait_in_spotlight_is_rescued_only_on_the_confirming_read(tmp_path):
+    brain, sink, asked, _ = build(
+        tmp_path, account=SPOTLIGHT_FIELD, task=SPOTLIGHT_TASK, now=now_field(SPOTLIGHT_FIELD)
+    )
+    timings = dispatch(brain, B2_WAIT)
+    assert [s["line"] for s in sink.sent] == B2_WAIT and asked == [] and timings[3].extra["verdict"] == "allow"
+    brain, sink, asked, _ = build(tmp_path / "b", account=SPOTLIGHT_FIELD, task=SPOTLIGHT_TASK, now=None)
+    timings = dispatch(brain, B2_WAIT)
+    assert [s["line"] for s in sink.sent] == B2_WAIT[:3] and asked == [UNKNOWN_FOCUS]
+    assert timings[3].extra["verdict"] == "deny"
+    # Spotlight closed meanwhile and Finder's desktop has the keys: no field.
+    desktop = {
+        "focus_role": "AXGroup",
+        "focus_name": "desktop",
+        "focus_editable": "false",
+        "typed_bundle": "com.apple.finder",
+    }
+    brain, sink, asked, _ = build(tmp_path / "c", account=SPOTLIGHT_FIELD, task=SPOTLIGHT_TASK, now=desktop)
+    timings = dispatch(brain, B2_WAIT)
+    assert asked == [UNKNOWN_FOCUS] and timings[3].extra["verdict"] == "deny"
+
+
+def test_a_wait_between_the_opener_and_the_type_needs_no_confirming_read(tmp_path):
+    """The type's account is born with the type: where its keys went does not
+    depend on what ran before it, and the Return still follows the type."""
+    lines = ["press cmd+l", "wait 500", 'type "https://example.com"', "press return"]
+    brain, sink, asked, _ = build(tmp_path, account=SAFARI_BAR, now=None)
+    timings = dispatch(brain, lines)
+    assert [s["line"] for s in sink.sent] == lines and asked == [] and timings[3].extra["verdict"] == "allow"
+    assert sink.confirm_reads == 0
+
+
+def test_two_pass_through_lines_between_take_one_confirming_read(tmp_path):
+    lines = ["press cmd+l", 'type "https://example.com"', "wait 300", 'say "loading"', "press return"]
+    brain, sink, asked, _ = build(tmp_path, account=SAFARI_BAR, now=now_field(SAFARI_BAR))
+    timings = dispatch(brain, lines)
+    assert asked == [] and timings[4].extra["verdict"] == "allow" and sink.confirm_reads == 1
+
+
+def test_a_return_right_after_the_type_takes_no_confirming_read(tmp_path):
+    brain, sink, asked, _ = build(tmp_path, account=SAFARI_BAR, now=None)
+    timings = dispatch(brain, B1)
+    assert asked == [] and timings[2].extra["verdict"] == "allow" and sink.confirm_reads == 0
+
+
 # ------------------------------------------------------------ B2 and S1: Spotlight
 def test_return_after_the_agents_own_query_in_spotlight_is_scored_on_the_query(tmp_path):
     brain, sink, asked, telemetry = build(
@@ -251,6 +380,31 @@ def test_the_types_read_back_is_ok_on_the_clients_account(tmp_path):
     dispatch(brain, B2[:2])
     rb = [e for e in events(telemetry, "read_back") if e["verb"] == "type"]
     assert rb and rb[-1]["status"] == "unread", rb
+
+
+# ------------------------------------------------------------ the account in the run log
+def test_the_types_account_is_logged_without_the_text(tmp_path):
+    """What the executor's account said, for the live record (verify 3j saw
+    a Spotlight type read back "unread" with no way to tell why): the app,
+    role, identifier, chrome marker and verdict, never the text or the
+    field's name; `account` False when the type carried none."""
+    brain, _, _, telemetry = build(tmp_path, account=SPOTLIGHT_FIELD, task=SPOTLIGHT_TASK)
+    dispatch(brain, B2[:2])
+    ev = events(telemetry, "typed_account")
+    assert ev and ev[-1] == {
+        **ev[-1],
+        "account": True,
+        "bundle": SPOTLIGHT,
+        "role": "AXTextField",
+        "id": "SpotlightSearchField",
+        "chrome": True,
+        "landed": True,
+    }
+    assert "TextEdit" not in telemetry.path.read_text() and "Spotlight Search" not in json.dumps(ev)
+    brain, _, _, telemetry = build(tmp_path / "b", account=None, task=SPOTLIGHT_TASK)
+    dispatch(brain, B2[:2])
+    ev = events(telemetry, "typed_account")
+    assert ev and ev[-1]["account"] is False and "bundle" not in ev[-1]
 
 
 # ------------------------------------------------------------ B6: the password field

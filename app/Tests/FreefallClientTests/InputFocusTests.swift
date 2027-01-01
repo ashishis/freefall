@@ -23,6 +23,7 @@ import Testing
     func executor(_ poster: RecordingPoster, focus: @escaping () -> FocusRead) -> Executor {
         let ex = Executor(mode: .drive, poster: poster)
         ex.frontmostPID = { 42 }
+        ex.focusedAppPID = { 42 }  // Accessibility names the app in front as the one with the keyboard
         ex.readFocus = { _ in focus() }
         // The app's hit test: YouTube's search box under its frame, else a button.
         ex.readElementAt = { _, p in

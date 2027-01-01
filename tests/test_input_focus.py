@@ -240,25 +240,35 @@ def test_spotlight_over_finder_is_read_in_spotlight():
     assert InputFocus(ax).delivered_bundle(SPOTLIGHT) == "com.apple.Spotlight"
 
 
-def test_the_system_wide_read_failing_falls_back_to_the_app_in_front():
-    """Live: the system-wide focused-application read answers
-    kAXErrorCannotComplete in some idle states; the app in front is read then."""
-    ax = FakeAX(focused_app=None, front=SAFARI, focus={SAFARI: ("element", safari_bar())}, bundles=BUNDLES)
+def test_the_system_wide_read_failing_names_no_field():
+    """Live (verify 3j): Spotlight open over Safari, the system-wide
+    focused-application read answered nothing, Safari stayed in front with
+    its stale address bar as its focused element while Spotlight held the
+    keyboard. The app in front's focus is no evidence: no app is read in the
+    keyboard's place, no field is named, no bundle is delivered."""
+    ax = FakeAX(
+        focused_app=None,
+        front=SAFARI,
+        focus={SAFARI: ("element", safari_bar()), SPOTLIGHT: ("element", spotlight_field())},
+        bundles=BUNDLES,
+    )
     pid, read = InputFocus(ax).read_keys_focus()
-    assert pid == SAFARI and read.element.identifier == "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD"
-    assert read.element.name == "smart search field" and read.element.chrome is True
-    assert InputFocus(ax).delivered_bundle(SAFARI) == "com.apple.Safari"
+    assert (pid, read.kind, read.element) == (None, "unknown", None)
+    assert ax.reads == []
+    assert InputFocus(ax).delivered_bundle(pid) is None
 
 
 def test_this_process_is_never_the_one_read():
+    """Accessibility naming this process as focused: its own fields are no
+    field of the task, and the app in front does not stand in either."""
     ax = FakeAX(focused_app=OWN, front=FINDER, focus={FINDER: ("element", finder_desktop())})
     pid, read = InputFocus(ax).read_keys_focus()
-    assert pid == FINDER and ax.reads == [FINDER]
+    assert (pid, read.kind) == (None, "unknown") and ax.reads == []
 
 
-def test_no_app_to_read_is_unreadable():
+def test_no_app_to_read_is_unknown():
     pid, read = InputFocus(FakeAX(focused_app=None, front=None)).read_keys_focus()
-    assert pid is None and read.kind == "unreadable"
+    assert pid is None and read.kind == "unknown"
 
 
 def test_a_page_field_is_not_chrome_and_finders_desktop_is_no_input():
@@ -318,18 +328,41 @@ def secure(read, *, secure_input=False, browser=False):
 
 def test_safaris_password_field_as_captured_forces():
     """Live: Safari turns Secure Input on and answers kAXErrorNoValue for its
-    focused element while the password field has the keyboard."""
-    ax = FakeAX(focused_app=None, front=SAFARI, focus={SAFARI: ("nothing", None)}, bundles=BUNDLES, secure_input=SAFARI)
+    focused element while the password field has the keyboard. Read in
+    Safari (the system-wide read names it), a browser naming nothing refuses
+    with or without Secure Input."""
+    ax = FakeAX(
+        focused_app=SAFARI, front=SAFARI, focus={SAFARI: ("nothing", None)}, bundles=BUNDLES, secure_input=SAFARI
+    )
     reader = InputFocus(ax)
     pid, read = reader.read_keys_focus()
     assert read.kind == "nothing" and reader.secure_input_on() and reader.is_browser(pid)
     assert secure(read, secure_input=True, browser=True)
-    assert secure(read, secure_input=True, browser=False)  # Secure Input alone is enough
     assert secure(read, secure_input=False, browser=True)  # a browser naming nothing alone is enough
+    assert secure(read, secure_input=True, browser=False)  # no field named while a secret is taken
+
+
+def test_safaris_password_field_with_the_system_read_failing_still_forces():
+    """Round 9's capture: the system-wide read answered nothing while Safari's
+    password field had the keyboard. No app is read in its place; the refusal
+    rests on Secure Input with no field named, never on Safari's focus."""
+    ax = FakeAX(focused_app=None, front=SAFARI, focus={SAFARI: ("nothing", None)}, bundles=BUNDLES, secure_input=SAFARI)
+    reader = InputFocus(ax)
+    pid, read = reader.read_keys_focus()
+    assert (pid, read.kind) == (None, "unknown") and ax.reads == [] and not reader.is_browser(pid)
+    assert reader.secure_input_on() and secure(read, secure_input=True, browser=False)
+    assert not secure(read, secure_input=False, browser=False)  # unknown alone: the gate's unknown focus
 
 
 def test_nothing_focused_outside_a_browser_is_not_a_password_field():
     assert not secure(FocusRead.nothing())
+    assert secure(FocusRead.nothing(), secure_input=True)  # no field named while a secret is taken
+
+
+def test_an_unknown_keys_focus_refuses_only_while_a_secret_is_taken():
+    assert not secure(FocusRead.unknown())
+    assert not secure(FocusRead.unknown(), browser=True)
+    assert secure(FocusRead.unknown(), secure_input=True)
 
 
 def test_an_unreadable_focus_forces():
@@ -337,11 +370,18 @@ def test_an_unreadable_focus_forces():
 
 
 def test_a_readable_field_forces_only_when_it_is_secure():
+    """Secure Input alone is no secure determination (verify 3j): Terminal's
+    Secure Keyboard Entry, or another app taking a secret, while an ordinary
+    field has the keyboard."""
     ax = FakeAX(focused_app=SAFARI, front=SAFARI, focus={SAFARI: ("element", safari_bar())})
-    assert not secure(InputFocus(ax).read_keys_focus()[1], browser=True)
+    bar = InputFocus(ax).read_keys_focus()[1]
+    assert not secure(bar, browser=True)
+    assert not secure(bar, secure_input=True, browser=True)
+    assert not secure(bar, secure_input=True, browser=False)
     secure_el = El(SAFARI, window(SAFARI), AXRole="AXTextField", AXSubrole="AXSecureTextField")
     ax = FakeAX(focused_app=SAFARI, front=SAFARI, focus={SAFARI: ("element", secure_el)})
     assert secure(InputFocus(ax).read_keys_focus()[1])
+    assert secure(InputFocus(ax).read_keys_focus()[1], secure_input=True)
 
 
 def test_secure_input_held_by_this_process_does_not_count():

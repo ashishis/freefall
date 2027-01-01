@@ -15,6 +15,9 @@ OUR_TAG = 0x05C7D1FE  # "freefall" marker in kCGEventSourceUserData
 
 class QuartzBackend:
     name = "quartz"
+    # Its events reach the OS: a type line's account of where its keys went
+    # (Executor._attest) exists only behind a backend that says so.
+    delivers_input = True
 
     def __init__(self) -> None:
         import Quartz as Q
@@ -178,6 +181,9 @@ class DryRunBackend:
     """
 
     name = "dry-run"
+    # Nothing reaches the OS: no account of where keys went can come of it,
+    # whatever a field's value does meanwhile (verify 3j).
+    delivers_input = False
 
     def __init__(self, keep: int = MAX_POSTED) -> None:
         self.posted: list[OSEvent] = []

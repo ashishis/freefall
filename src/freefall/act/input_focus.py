@@ -15,8 +15,13 @@ What is read, as the Mac client reads it:
 - the process HID keys reach: the app Accessibility names as focused
   system-wide (a panel such as Spotlight takes the keyboard while another
   app stays in front, and LaunchServices keeps naming that app), never this
-  process; else the app in front (`keys_focus_pid`). The system-wide read
-  answers kAXErrorCannotComplete in some idle states; then the app in front.
+  process (`keys_focus_pid`). The system-wide read answers
+  kAXErrorCannotComplete in some idle states; then no app is named and no
+  app's focus stands in for the keyboard's (`FocusRead.unknown`): the app in
+  front's focused element is where the keyboard was, not where it is (verify
+  3j, live: Spotlight open over Safari, the system read answering nothing,
+  Safari still naming its stale address bar as focused), so it is no
+  evidence of delivery and no secure determination either way.
 - that app's focused element (`read_focus`): its role and subrole, its name
   as the client names it (title, then description, placeholder, identifier),
   its identifier, whether it takes text (a text role, or a web page's
@@ -27,15 +32,23 @@ What is read, as the Mac client reads it:
   the walk ended before the window), its process, and a reader of its value.
 - Secure Input (`secure_input_on`): some process is taking a secret. Safari
   turns it on while a password field has the keyboard, and then names no
-  focused element at all (kAXErrorNoValue), as captured live: the element
-  cannot be read, so the line is refused as a password field would be.
+  focused element at all (kAXErrorNoValue), as captured live. Secure Input
+  alone is no secure determination (Terminal's Secure Keyboard Entry holds
+  it while an ordinary field has the keyboard): it refuses the line only
+  when no element can be named (`nothing`, `unknown`), as a secret is being
+  taken and nothing says where the keys go.
 
 The executor refuses a line into the focused field (`goes_to_focused_field`:
 typing, Return with any modifiers, Space with Shift at most, held or pressed)
-when `secure_or_unread` says so, unless the brain sends it again confirmed.
-A type into a verified text input then carries the client's own account of
-where the keys went (FocusedInput.report plus typed_bundle and typed_landed;
-Executor._attest): `delivered_bundle` is the rule of Executor.swift
+when `secure_or_unread` says so, unless the brain sends it again confirmed:
+the focused element is a password field, the focus cannot be read, a browser
+names no focused element, or no element can be named while Secure Input is
+on. An unknown keys focus otherwise posts as before the reader, with no
+account: the brain's gate scores the Return after it on an unknown focus.
+A type into a verified text input carries the client's own account of where
+the keys went (FocusedInput.report plus typed_bundle and typed_landed;
+Executor._attest), only when this action's keys went out through a backend
+that delivers to the OS: `delivered_bundle` is the rule of Executor.swift
 deliveredBundle (the app in front as is, another process only under
 /System), `read_back` the classifier of Executor.readBack (one more
 occurrence of the whole text than before the keys). The text never travels.
@@ -120,12 +133,18 @@ class FocusedInput:
 
 @dataclass(frozen=True)
 class FocusRead:
-    """What reading the focus gave: `unreadable` (the app does not answer
-    Accessibility, or nothing could be asked), `nothing` (the app answered:
-    nothing has focus) or `element`."""
+    """What reading the focus gave: `unknown` (no app could be named as
+    having the keyboard: the system-wide focused-application read failed,
+    and no app's focus stands in), `unreadable` (the app does not answer
+    Accessibility), `nothing` (the app answered: nothing has focus) or
+    `element`."""
 
     kind: str
     element: FocusedInput | None = None
+
+    @classmethod
+    def unknown(cls) -> FocusRead:
+        return cls("unknown")
 
     @classmethod
     def unreadable(cls) -> FocusRead:
@@ -256,11 +275,14 @@ class InputFocus:
         self.ax = ax
 
     def keys_focus_pid(self) -> int | None:
-        """The process HID keys reach (Executor.swift keysFocusPID)."""
+        """The process HID keys reach: the app Accessibility names as
+        focused system-wide, never this process; None when it names none.
+        The app in front never stands in (verify 3j): a panel can hold the
+        keyboard while the front app still names the field it had."""
         pid = self.ax.focused_app_pid()
         if pid is not None and pid > 0 and pid != self.ax.own_pid():
             return pid
-        return self.ax.front_pid()
+        return None
 
     def read_focus(self, pid: int) -> FocusRead:
         kind, el = self.ax.focused_element(pid)
@@ -269,9 +291,11 @@ class InputFocus:
         return FocusRead.nothing() if kind == "nothing" else FocusRead.unreadable()
 
     def read_keys_focus(self) -> tuple[int | None, FocusRead]:
+        """The app with the keyboard and its focused element; (None,
+        unknown) when no app can be named, with nothing read."""
         pid = self.keys_focus_pid()
         if pid is None:
-            return None, FocusRead.unreadable()
+            return None, FocusRead.unknown()
         return pid, self.read_focus(pid)
 
     def describe(self, el: Any) -> FocusedInput:
@@ -362,15 +386,22 @@ def delivered_bundle(pid: int | None, front: int | None, own: int, bundle: str |
 
 
 def secure_or_unread(read: FocusRead, *, secure_input: bool, browser: bool) -> bool:
-    """Whether keys into the focus may land in a password field: Secure
-    Input is on (a process takes a secret), the focus cannot be read, a
-    browser names no focused element (Safari hides a password field's
-    focus), or the element is a password field. Nothing focused outside a
-    browser is not one, as the Mac client reads it."""
-    if secure_input or read.kind == "unreadable":
+    """Whether keys into the focus may land in a password field: the focused
+    element is one, the app with the keyboard does not answer Accessibility,
+    a browser names no focused element (Safari hides a password field's
+    focus), or no element can be named (the app names none, or no app could
+    be) while Secure Input is on (a process takes a secret, and nothing says
+    where the keys go). Secure Input alone, with a readable ordinary field
+    focused, is no determination (verify 3j). Nothing focused outside a
+    browser with Secure Input off is not one, as the Mac client reads it;
+    an unknown keys focus with Secure Input off is the gate's unknown focus,
+    not a refusal here."""
+    if read.kind == "unreadable":
         return True
+    if read.kind == "unknown":
+        return secure_input
     if read.kind == "nothing":
-        return browser
+        return browser or secure_input
     return read.element is not None and read.element.secure
 
 

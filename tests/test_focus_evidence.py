@@ -641,6 +641,15 @@ def test_a_line_between_the_query_and_the_return_breaks_the_sequence(monkeypatch
     assert sent == lines[:3] and len(forced(asked)) == 1, asked
 
 
+def test_a_wait_between_the_query_and_the_return_is_no_rescue_on_the_wire(monkeypatch):
+    """Verify 3j: a line that posts nothing between the type and the Return
+    needs a fresh read confirming the same field still has the keys; the
+    session brain has no such read, so the Return asks as with no evidence."""
+    lines = ["press cmd+space", 'type "Chrome"', "wait 500", "press return"]
+    sent, asked, _ = drive(monkeypatch, lines, first=FINDER_FRONT, after=spotlight_after, typed=spotlight_typed)
+    assert "press return" not in sent and len(forced(asked)) == 1, (sent, asked)
+
+
 def test_a_query_with_a_line_break_gives_no_evidence_for_the_return_after_it(monkeypatch):
     # The typed Return already opened what the query found: the next Return
     # presses whatever has focus in the app that opened.

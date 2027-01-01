@@ -761,6 +761,7 @@ public final class Executor {
             // Keys land in whatever has keyboard focus: type only into a
             // verified text input (InputFocus.swift), else type nothing.
             var typedInto: FocusedInput?
+            var focusSubstituted = false
             var valueBefore: String?
             var selectionBefore: String?
             var webBefore: String?
@@ -769,8 +770,16 @@ public final class Executor {
                 let boundPID = keysTo != nil ? keyPID : nil
                 // Keys bound to a process reach its focus; HID keys reach the
                 // system's keyboard focus, which a panel (Spotlight) can hold
-                // while another app stays in front (`keysFocusPID`).
-                switch verifyInputFocus(pid: { [unowned self] in boundPID ?? self.keysFocusPID() }, click: click) {
+                // while another app stays in front (`keysFocus`). When
+                // Accessibility names no focused app, the app in front is read
+                // for this check alone (`substituted`): the result then carries
+                // no account of where the keys went (verify 3j).
+                switch verifyInputFocus(pid: { [unowned self] in
+                    if let bound = boundPID { return bound }
+                    let keys = self.keysFocus()
+                    focusSubstituted = keys.substituted
+                    return keys.pid
+                }, click: click) {
                 case .failed(let why):
                     return ExecOutcome(ok: false, error: "\(Self.inputNotFocused): \(why); nothing was typed. Click inside "
                         + "the text field itself (or use type #N), then type again", via: "none", planned: planned, cursor: cursor)
@@ -816,8 +825,8 @@ public final class Executor {
                 : keysTo != nil && planned.allSatisfy({ Self.isKey($0) || $0.kind == .sleep }) ? "pid-events" : "hid-events"
             var observed: [String: String] = [:]
             if let f = typedInto {
-                observed = f.report
-                observed["focus_verified"] = "true"
+                var account = f.report
+                account["focus_verified"] = "true"
                 // The app the keys went to: the process of the input that had
                 // the keyboard (Spotlight's while Finder stays in front), else
                 // the one the keys were bound to or the app in front. Named in
@@ -825,8 +834,15 @@ public final class Executor {
                 // bind to this line; some apps' fields never show their text.
                 let typedPID = f.pid ?? (keysTo != nil ? keyPID : nil) ?? frontmostPID()
                 let typedBundle = typedPID.flatMap(bundleOfPID)
-                observed["typed_bundle"] = Self.deliveredBundle(pid: typedPID, front: frontmostPID(), own: ownPID,
-                                                                 bundle: typedBundle, url: typedPID.flatMap(bundleURLOfPID))
+                account["typed_bundle"] = Self.deliveredBundle(pid: typedPID, front: frontmostPID(), own: ownPID,
+                                                                bundle: typedBundle, url: typedPID.flatMap(bundleURLOfPID))
+                // The account is evidence only when Accessibility itself named
+                // the app with the keyboard. Read in the app in front because it
+                // named none (`focusSubstituted`), the input is where the
+                // keyboard was, not where it is (verify 3j), so the result
+                // carries no account at all; the line's own check of the text's
+                // arrival below stays.
+                let evidence = { focusSubstituted ? [:] : account }
                 // Never report success for text the field does not show. The
                 // verdict goes in the result (`typed_landed`: true only when
                 // the field showed one more occurrence of the text than before
@@ -837,10 +853,10 @@ public final class Executor {
                 if case .type(let text) = cmd, Self.checksLanding(text) {
                     let read = textLanded(text, before: valueBefore, webBefore: webBefore, in: f, bundle: typedBundle,
                                           selected: selectionBefore)
-                    observed["typed_landed"] = read?.verdict
+                    account["typed_landed"] = read?.verdict
                     if read == .notSeen {
                         return ExecOutcome(ok: false, error: "\(Self.typedTextNotSeen): the keys were sent but \(f.describe) does "
-                            + "not show the text; check the screen before typing again", via: via, postedAt: t, observed: observed,
+                            + "not show the text; check the screen before typing again", via: via, postedAt: t, observed: evidence(),
                             planned: planned, cursor: cursor)
                     }
                 }
@@ -849,13 +865,14 @@ public final class Executor {
                 // whole text's read-back, as on every other path.
                 if case .type(let text) = cmd, Self.checksLines(text) {
                     let lines = linesLanded(text, before: valueBefore, in: f, bundle: typedBundle)
-                    observed["typed_landed"] = lines.read?.verdict
+                    account["typed_landed"] = lines.read?.verdict
                     if lines.lines == false {
                         return ExecOutcome(ok: false, error: "\(Self.typedTextNotSeen): the keys were sent but \(f.describe) does "
                             + "not show every line of the text (the line breaks may have landed without it); check the screen "
-                            + "before typing again", via: via, postedAt: t, observed: observed, planned: planned, cursor: cursor)
+                            + "before typing again", via: via, postedAt: t, observed: evidence(), planned: planned, cursor: cursor)
                     }
                 }
+                observed = evidence()
             }
             if case .click(_, _, let button, let count) = cmd, button == .left, count == 1, let p = cursor, let m = mapping {
                 lastClickForFocus = PendingClick(command: cmd, mapping: m, at: p, time: clock.now())

@@ -641,8 +641,14 @@ ADDRESS_BAR_RETURN_EVIDENCE = (
 # scored the line with none. Anything named (credentials, a payment, a
 # system item, a close) asks as before.
 UNREAD_ASK_REASONS = frozenset({UNKNOWN_FOCUS, TABLE_UNREAD, TABLE_OLDER, MULTILINE_REASON})
-# Lines that neither type nor move anything: between two lines of a
-# sequence they keep it unbroken.
+# Lines that neither type nor move anything. They do not break a sequence,
+# but mark the line before them (RanLine.paused): the Return after them is
+# rescued only when a fresh read confirms the field the type's account named
+# still has the keys (Brain._same_field_now: same app, same element
+# identity), since anything may have happened meanwhile (verify 3j). Between
+# the opener and the type they need nothing: the type's account is born with
+# the type. Between a Cmd+L and a type (class a) there is nothing to confirm
+# against, so they end that sequence.
 SEQUENCE_PASS_VERBS = frozenset({"wait", "say", "note"})
 # Editable text roles a window of the same app can stack over (Brain._probe_back_window).
 EDIT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"}
@@ -916,10 +922,23 @@ class Delivery:
 def delivery(observed: object) -> Delivery | None:
     """The `Delivery` a type line's result carries, or None when the client
     verified no input for it (no focus_verified: an older client, a read
-    that failed, nothing editable, a password field). The element carries
-    the input's identifier (`focus_id`, as `id`) and the client's chrome
-    marker (`focus_chrome`, as `chrome_ui`) when the result names them."""
+    that failed, nothing editable, a password field, keys that never went
+    out). The element carries the input's identifier (`focus_id`, as `id`)
+    and the client's chrome marker (`focus_chrome`, as `chrome_ui`) when
+    the result names them."""
     if not isinstance(observed, dict) or observed.get("focus_verified") != "true":
+        return None
+    return named_field(observed)
+
+
+def named_field(observed: object) -> Delivery | None:
+    """A field as a client names one in a type line's account shape (the
+    result's observed fields, or a fresh read in that shape: the CLI
+    executor's field_with_keys): the editable, non-secure input with its
+    role, subrole, name, identifier and chrome marker, the bundle id of its
+    app (`typed_bundle`) and the verdict when the account carries one. None
+    when no editable input is named. Untrusted app text, capped."""
+    if not isinstance(observed, dict):
         return None
     el = verified_focus(observed)
     if el is None:
@@ -945,15 +964,33 @@ def delivery(observed: object) -> Delivery | None:
 class RanLine(NamedTuple):
     """A line that ran, for the sequence evidence (Brain._ran_chain): the
     bundle id of the app its keys went to as planned or reported, when its
-    result came (monotonic), its serial, and a type line's own account of
-    where its keys went (Delivery; None for other lines, and for a type the
-    client did not account for)."""
+    result came (monotonic), its serial, a type line's own account of where
+    its keys went (Delivery; None for other lines, and for a type the
+    client did not account for), and whether a pass-through line (wait,
+    say, note: SEQUENCE_PASS_VERBS) ran after it."""
 
     cmd: Command
     app: str | None
     t: float
     serial: int
     typed: Delivery | None = None
+    paused: bool = False
+
+
+def same_field(typed: Delivery, now: Delivery) -> bool:
+    """A fresh read names the field the type's account named: the same app
+    (bundle id, case aside) and the same element identity (the role, and
+    the subrole, identifier, name and chrome marker the account carried,
+    each as the account had it; a read that lacks one the account had is
+    another field, or too little to say)."""
+    if not isinstance(typed.bundle, str) or not isinstance(now.bundle, str):
+        return False
+    if typed.bundle.casefold() != now.bundle.casefold():
+        return False
+    a, b = typed.element, now.element
+    if not a.get("role") or a.get("role") != b.get("role"):
+        return False
+    return all(b.get(key) == a[key] for key in ("subrole", "id", "title", "chrome_ui") if key in a)
 
 
 @dataclass
@@ -5241,18 +5278,42 @@ class Brain:
         came and, for a type, the client's own account of where its keys
         went (`delivery`, from the result). A line that failed breaks the
         chain (a refused or skipped one does in _not_run); a wait, say or
-        note passes through."""
+        note passes through, marking the line before it (RanLine.paused:
+        the next line of the sequence needs the confirming read)."""
         if cmd.verb in SEQUENCE_PASS_VERBS:
+            if self._ran_chain:
+                self._ran_chain[-1] = self._ran_chain[-1]._replace(paused=True)
             return
         if res.error is not None:
             self._ran_chain.clear()
             return
         app = (plan or {}).get("app") or self.reported_keys_app()
         typed = delivery(res.observed) if cmd.verb == "type" else None
+        if cmd.verb == "type":
+            self._log_typed_account(typed)
         self._ran_chain.append(
             RanLine(cmd, app if isinstance(app, str) else None, time.monotonic(), self.ran_serial(), typed)
         )
         del self._ran_chain[:-3]
+
+    def _log_typed_account(self, typed: Delivery | None) -> None:
+        """A type line's account in the run log, for the live record (verify
+        3j saw a query read back "unread" with no way to tell why): the app,
+        role, identifier, chrome marker and verdict; never the text, nor the
+        field's name (app text). `account` False when the type carried none."""
+        if typed is None:
+            self._log("typed_account", account=False)
+            return
+        el = typed.element
+        self._log(
+            "typed_account",
+            account=True,
+            bundle=typed.bundle,
+            role=el.get("role"),
+            id=el.get("id"),
+            chrome=el.get("chrome_ui"),
+            landed=typed.landed,
+        )
 
     def _unread_ask(self, cmd: Command, verdict: Verdict) -> bool:
         """The ask a line gets because nobody could name what it lands on:
@@ -5296,6 +5357,16 @@ class Brain:
           (ADDRESS_BAR_RETURN_EVIDENCE). An address that runs code instead
           (javascript:, data:, file:, vbscript:) is no evidence.
 
+        A pass-through line (wait, say, note) between the type and the
+        Return does not break the sequence, but the Return is then scored
+        on the account only when a fresh read at the Return names the same
+        field still holding the keys (`_same_field_now`: same app, same
+        element identity); with no read, or another field, there is no
+        rescue (verify 3j). Between the opener and the type nothing is
+        needed: the account is born with the type. Between the Cmd+L and
+        the type of the first sequence it ends the sequence: nothing to
+        confirm against.
+
         Nothing with a key held, and never for element lines (they carry
         their element). Fails closed: any error is no evidence."""
         try:
@@ -5314,6 +5385,8 @@ class Brain:
             bar = {"cmd", "l"} if platform == "macos" else {"control", "l"}
             if last.cmd.verb != "press" or chord_keys(last.cmd.args["keys"]) != bar or leaves_field_at(a["text"]) >= 0:
                 return ""
+            if last.paused:
+                return ""  # a line ran between the Cmd+L and this type: nothing to confirm the bar against
             if not isinstance(last.app, str) or not _gate.floor_bar_browser(last.app):
                 return ""
             report = await self.report_after(last.t)
@@ -5336,10 +5409,13 @@ class Brain:
         bar = {"cmd", "l"} if platform == "macos" else {"control", "l"}
         if chord_keys(opener.args["keys"]) == bar:
             # The address typed into the bar, as the type's own account says
-            # (never a focus read after the fact), then its plain Return.
+            # (a focus read after the fact never says where the typing went),
+            # then its plain Return.
             if chord_keys(a["keys"]) != {"return"} or _gate.script_scheme(query):
                 return ""
             if not self._typed_into_address_bar(last.typed):
+                return ""
+            if last.paused and not await self._same_field_now(last.typed):
                 return ""
             return ADDRESS_BAR_RETURN_EVIDENCE.format(app=last.typed.bundle, text=quote(query[:80]))
         if platform != "macos" or chord_keys(opener.args["keys"]) != {"cmd", "space"} or self._in_opener != "app":
@@ -5352,7 +5428,35 @@ class Brain:
         # itself, and that field then showed the query.
         if not self._typed_into_app_search(last.typed):
             return ""
+        if last.paused and not await self._same_field_now(last.typed):
+            return ""
         return APP_SEARCH_EVIDENCE.format(query=quote(query[:80]))
+
+    async def field_with_keys_now(self) -> Delivery | None:
+        """A fresh read of the field that has the keyboard now, as a client
+        names a field (named_field: its app and element identity, no
+        verdict), or None when nothing can be named. The base Brain asks
+        its executor's reader (act.Executor.field_with_keys, the CLI path);
+        a brain with no such read has none, and a sequence a pass-through
+        line interrupted is then no evidence."""
+        reader = getattr(self.executor, "field_with_keys", None)
+        if reader is None:
+            return None
+        try:
+            observed = reader()
+        except Exception:
+            return None
+        return named_field(observed)
+
+    async def _same_field_now(self, typed: Delivery) -> bool:
+        """The confirming read at a Return after a pass-through line: the
+        field the type's account named still has the keys (same_field over
+        field_with_keys_now). Logged as sequence_confirm: `read`, whether a
+        field was named at all; `ok`, whether it is the same one."""
+        now = await self.field_with_keys_now()
+        ok = now is not None and same_field(typed, now)
+        self._log("sequence_confirm", read=now is not None, ok=ok)
+        return ok
 
     def _typed_into_app_search(self, typed: Delivery | None) -> bool:
         """The client's account of a type line says its keys went into a

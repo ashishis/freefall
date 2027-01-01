@@ -108,12 +108,21 @@ import Testing
         #expect(blind.ok && blind.observed["typed_landed"] == nil && blind.observed["typed_bundle"] == Self.spotlightBundle)
     }
 
-    @Test func theFrontAppIsReadWhenAccessibilityNamesNoApp() {
+    @Test func theFrontAppIsReadWhenAccessibilityNamesNoAppButIsNoEvidence() {
+        // Verify 3j: the system-wide focused-application read answered nothing
+        // while Spotlight held the keyboard over Safari, and the app in front
+        // still named its stale field as focused. Drive still reads the app in
+        // front for its own check and types (never into an unverified input),
+        // but that focus is where the keyboard was, not where it is: the
+        // result names no app, no field and no verdict.
         var readIn: [pid_t] = []
-        let (ex, _) = executor(keyboard: nil, focus: { _ in .element(Self.field(pid: Self.finder, subrole: "", name: "Name")) },
-                               read: { readIn.append($0) })
+        let (ex, poster) = executor(keyboard: nil, focus: { _ in .element(Self.field(pid: Self.finder, subrole: "", name: "Name")) },
+                                    read: { readIn.append($0) })
         let out = ex.execute(.type(text: "Chrome"), mapping: Self.m)
-        #expect(out.ok && readIn == [Self.finder] && out.observed["typed_bundle"] == "com.apple.finder", "\(readIn)")
+        #expect(out.ok && typed(poster) && readIn == [Self.finder], "\(out.error ?? "") \(readIn)")
+        #expect(out.observed["focus_verified"] == nil && out.observed["typed_bundle"] == nil && out.observed["typed_landed"] == nil,
+                "\(out.observed)")
+        #expect(out.observed["focus_role"] == nil && out.observed["focus_name"] == nil && out.observed["focus_editable"] == nil)
     }
 
     @Test func freefallItselfIsNeverTheAppWithTheKeyboard() {

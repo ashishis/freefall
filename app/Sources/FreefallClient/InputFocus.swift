@@ -181,11 +181,18 @@ extension Executor {
     /// before a Drive `type`: the app Accessibility names as focused
     /// system-wide (`focusedAppPID`; a panel such as Spotlight takes the
     /// keyboard while another app stays in front, and NSWorkspace keeps
-    /// naming that app), never Freefall itself; else the app in front. With
-    /// no Accessibility the read in either fails closed (unverifiable).
-    func keysFocusPID() -> pid_t? {
-        if let pid = focusedAppPID(), pid > 0, pid != ownPID { return pid }
-        return frontmostPID()
+    /// naming that app), never Freefall itself; else the app in front,
+    /// `substituted`. A substituted read serves Drive's own check alone
+    /// (never type into an unverified input): the app in front's focus is
+    /// where the keyboard was, not where it is (verify 3j: Spotlight open
+    /// over Safari while Accessibility named no focused app, Safari still
+    /// naming its stale address bar), so it is no evidence of where the keys
+    /// went, and the result then carries no account (no focus_verified,
+    /// typed_bundle, typed_landed or focus_*). With no Accessibility the
+    /// read in either fails closed (unverifiable).
+    func keysFocus() -> (pid: pid_t?, substituted: Bool) {
+        if let pid = focusedAppPID(), pid > 0, pid != ownPID { return (pid, false) }
+        return (frontmostPID(), true)
     }
 
     /// The bundle id a type line's result names for the app its keys went

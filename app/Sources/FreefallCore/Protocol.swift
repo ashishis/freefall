@@ -426,7 +426,11 @@ public struct CommandResult: Codable, Equatable, Sendable {
     public var error: String?
     /// Client read-back: `via` and other facts (the spec's CommandResult.observed).
     /// A type line's result carries the client's own account of where its keys
-    /// went, captured in the action that delivered them: `typed_bundle` (the
+    /// went, captured in the action that delivered them, only when that action
+    /// posted the keys itself and Accessibility named the app with the keyboard
+    /// (a dry run posts nothing; when the system-wide read names no app, the
+    /// app in front's focus serves the client's own check but is no evidence,
+    /// and the result carries none of these fields): `typed_bundle` (the
     /// app of the input that had the keyboard: the app in front's, or for a
     /// panel only a bundle under /System, as `focus_app_bundle`) and
     /// `typed_landed` ("true" when that field then showed one more occurrence

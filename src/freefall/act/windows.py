@@ -191,6 +191,7 @@ def virtual_key(key: str | None) -> int:
 
 class WindowsBackend:
     name = "sendinput"
+    delivers_input = True  # its events reach the OS (Executor._attest)
     # The longest `type` line it takes: one character per TYPE_GAP_S makes
     # 1,000 characters about 15 s, the Windows client's limit
     # (server/dispatch.py WINDOWS_DRIVE_TYPE_CHARS). Executor refuses longer.
