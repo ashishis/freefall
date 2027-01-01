@@ -303,4 +303,100 @@ import Testing
         let stuck = Executor.AXTextField(readValue: { "Chrome" }, isSettable: { $0 == kAXSelectedTextAttribute }, set: { _, _ in true })
         #expect(ex.axType("Chrome", field: stuck, planned: []) == nil)
     }
+
+    // MARK: Every verdict producer under the read-back standard (verify 3f)
+
+    /// Verify 3f's reproduction. Text with a line break is checked line by
+    /// line for the line's own pass or fail (Return may send and clear the
+    /// field, so a cleared field is never counted against it). That per-line
+    /// count is not the verdict: "Chrome\nX" into an empty field that shows
+    /// "ChromeX" (the line break lost) has every line in it, and the full
+    /// typed text zero times. The line passes as today; the verdict is false.
+    @Test func linesThatLandedWithoutTheLineBreakAreNotLanded() {
+        let (ex, poster) = executor(focus: { _ in .element(Self.field(before: "", after: "ChromeX")) })
+        ex.typeLandWait = 0.06
+        let out = ex.execute(.type(text: "Chrome\nX"), mapping: Self.m)
+        #expect(typed(poster) && out.ok, "\(out.error ?? "")")
+        #expect(out.observed["typed_landed"] == "false" && out.observed["typed_bundle"] == Self.spotlightBundle, "\(out.observed)")
+    }
+
+    /// The genuine multiline case: the field keeps the line break and shows
+    /// the full typed text once more than before the keys. True, also when
+    /// the lines are there a read before the whole text is (the line break
+    /// is the last key out, and a read can fall between).
+    @Test func theWholeTextWithItsLineBreakIsLanded() {
+        let area = Self.field(pid: Self.finder, before: "", after: "Chrome\nX", role: "AXTextArea", subrole: "", name: "")
+        let (ex, _) = executor(keyboard: Self.finder, focus: { _ in .element(area) })
+        let out = ex.execute(.type(text: "Chrome\nX"), mapping: Self.m)
+        #expect(out.ok && out.observed["typed_landed"] == "true", "\(out.error ?? "") \(out.observed)")
+
+        var reads = 0
+        var late = Self.field(pid: Self.finder, role: "AXTextArea", subrole: "", name: "")
+        late.readValue = { reads += 1; return ["draft", "drafthello", "drafthello\n"][min(reads - 1, 2)] }
+        let (slow, _) = executor(keyboard: Self.finder, focus: { _ in .element(late) })
+        let sent = slow.execute(.type(text: "hello\n"), mapping: Self.m)
+        #expect(sent.ok && sent.observed["typed_landed"] == "true", "\(sent.error ?? "") \(sent.observed)")
+    }
+
+    /// A multiline type whose field did not change, or emptied (Return sent
+    /// the message), passes the line as today (the read cannot tell), and
+    /// was read back without a new occurrence of the text: the verdict is
+    /// false, never absent or true. One more occurrence of the whole text
+    /// than before the keys is true.
+    @Test func anUnchangedOrClearedMultilineFieldIsNotLanded() {
+        func area(before: String, after: String) -> FocusedInput {
+            Self.field(pid: Self.finder, before: before, after: after, role: "AXTextArea", subrole: "", name: "")
+        }
+        let (same, _) = executor(keyboard: Self.finder, focus: { _ in .element(area(before: "Chrome\nX", after: "Chrome\nX")) })
+        same.typeLandWait = 0.06
+        let unchanged = same.execute(.type(text: "Chrome\nX"), mapping: Self.m)
+        #expect(unchanged.ok && unchanged.observed["typed_landed"] == "false", "\(unchanged.error ?? "") \(unchanged.observed)")
+
+        let (chat, _) = executor(keyboard: Self.finder, focus: { _ in .element(area(before: "draft", after: "")) })
+        chat.typeLandWait = 0.06
+        let sent = chat.execute(.type(text: " hello\n"), mapping: Self.m)
+        #expect(sent.ok && sent.observed["typed_landed"] == "false", "\(sent.error ?? "") \(sent.observed)")
+
+        let (twice, _) = executor(keyboard: Self.finder, focus: { _ in .element(area(before: "Chrome\nX", after: "Chrome\nXChrome\nX")) })
+        let again = twice.execute(.type(text: "Chrome\nX"), mapping: Self.m)
+        #expect(again.ok && again.observed["typed_landed"] == "true", "\(again.error ?? "") \(again.observed)")
+    }
+
+    /// The Background fallback judges the line on the text before a trailing
+    /// line break (a single-line field ends editing on it, ClientTests), and
+    /// the verdict on the whole text as typed: a field that ends editing
+    /// shows "cats" for "cats\n" (the line passes, the verdict is false); one
+    /// that keeps the line break lands it, also a read after the text before
+    /// it showed.
+    @Test func aBackgroundTypeWithATrailingLineBreakIsJudgedOnTheWholeText() {
+        final class SubmitPoster: EventPoster {
+            var value = ""
+            func post(_ e: OSEvent, to target: PostTarget) throws { if e.kind == .unicode, let t = e.text { value += t.filter { !$0.isNewline } } }
+        }
+        let submit = SubmitPoster()
+        let ex = Executor(mode: .background, poster: submit)
+        ex.axTypeSettleTimeout = 0.02
+        ex.axTypeSleep = { _ in }
+        let single = Executor.AXTextField(readValue: { submit.value }, isSettable: { _ in false }, set: { _, _ in false })
+        let submitted = ex.backgroundTypeFallback("cats\n", planned: [OSEvent(.unicode, text: "cats\n")], pid: 42, field: single)
+        #expect(submitted.ok && submitted.observed["typed_landed"] == "false", "\(submitted.observed)")
+
+        final class KeepingPoster: EventPoster {
+            var value = ""
+            func post(_ e: OSEvent, to target: PostTarget) throws { if e.kind == .unicode, let t = e.text { value += t } }
+        }
+        let keeping = KeepingPoster()
+        let area = Executor(mode: .background, poster: keeping)
+        area.axTypeSettleTimeout = 0.02
+        area.axTypeSleep = { _ in }
+        let field = Executor.AXTextField(readValue: { keeping.value }, isSettable: { _ in false }, set: { _, _ in false })
+        let kept = area.backgroundTypeFallback("cats\n", planned: [OSEvent(.unicode, text: "cats\n")], pid: 42, field: field)
+        #expect(kept.ok && kept.observed["typed_landed"] == "true", "\(kept.observed)")
+
+        var reads = 0
+        let late = Executor.AXTextField(readValue: { reads += 1; return ["", "cats", "cats\n"][min(reads - 1, 2)] },
+                                        isSettable: { _ in false }, set: { _, _ in false })
+        let later = area.backgroundTypeFallback("cats\n", planned: [OSEvent(.unicode, text: "cats\n")], pid: 42, field: late)
+        #expect(later.ok && later.observed["typed_landed"] == "true", "\(later.observed)")
+    }
 }

@@ -230,17 +230,31 @@ extension Executor {
             && text.unicodeScalars.allSatisfy { $0 == "\n" || !CharacterSet.controlCharacters.contains($0) }
     }
 
-    /// After typing text with line breaks: false only when the field's value
-    /// changed and kept what it had, yet a line of the text is not in it
-    /// (Notes took the line breaks of "\nbutter\n" and dropped the letters,
-    /// and the line still reported success, case real-236). A value that got
-    /// shorter (Return sent the message and emptied the box) or never changed
-    /// says nothing: nil, as for a value that cannot be read, so a line that
-    /// may have sent is never reported as not landed.
-    func linesLanded(_ text: String, before: String?, in field: FocusedInput, bundle: String? = nil) -> Bool? {
-        guard let before, !field.isSecure, typeLandWait > 0, !Self.valueHidesText(field, bundle: bundle) else { return nil }
+    /// What polling a field's value after typing text with line breaks said.
+    /// `lines`, the line's own outcome: true when every nonempty line of the
+    /// text is in the value once more than before the keys; false only when
+    /// the value changed and kept what it had, yet a line of the text is not
+    /// in it (Notes took the line breaks of "\nbutter\n" and dropped the
+    /// letters, and the line still reported success, case real-236); nil
+    /// when the value got shorter (Return sent the message and emptied the
+    /// box), never changed, or could not be read: cannot tell, so a line that
+    /// may have sent is never reported as not landed. `read`, the evidence
+    /// verdict (`typed_landed`): Executor.readBack, the one standard, on the
+    /// full text as typed, line breaks included, over the same reads; nil
+    /// when the value was never read. The per-line count governs the line
+    /// alone, never the verdict: "Chrome\nX" into an empty field that shows
+    /// "ChromeX" (the line break lost) has every line in it and the typed
+    /// text zero times, so the line passes and the verdict is false (verify
+    /// 3f).
+    struct LinesRead: Equatable {
+        var lines: Bool?
+        var read: ReadBack?
+    }
+
+    func linesLanded(_ text: String, before: String?, in field: FocusedInput, bundle: String? = nil) -> LinesRead {
+        guard let before, !field.isSecure, typeLandWait > 0, !Self.valueHidesText(field, bundle: bundle) else { return LinesRead() }
         let lines = text.split(separator: "\n").map { Self.normalizeAXText(String($0)) }.filter { !$0.isEmpty }
-        guard !lines.isEmpty else { return nil }
+        guard !lines.isEmpty else { return LinesRead() }
         let normBefore = Self.normalizeAXText(before)
         func landed(_ after: String) -> Bool {
             Set(lines).allSatisfy { line in
@@ -249,17 +263,28 @@ extension Executor {
             }
         }
         let polls = max(1, Int((typeLandWait * 1000 / 30).rounded()))
+        var out = LinesRead()
         var changed = false
         for i in 0..<polls {
             if let raw = field.readValue() {
                 let after = Self.normalizeAXText(raw)
-                if after.count < normBefore.count { return nil }  // emptied or replaced: cannot tell
-                if landed(after) { return true }
-                if after != normBefore { changed = true }
+                // The verdict: .landed once any read shows the whole text once
+                // more than before the keys; else .shown over .notSeen.
+                let read = Self.readBack(of: text, before: before, after: raw)
+                if out.read != .landed, out.read == nil || read != .notSeen { out.read = read }
+                if after.count < normBefore.count { return out }  // emptied or replaced: cannot tell, and nothing more lands
+                if out.lines != true {
+                    if landed(after) { out.lines = true } else if after != normBefore { changed = true }
+                }
+                // Done once the lines and the whole text landed. The lines
+                // alone keep the polling on: the line break is the last key
+                // out, and the field may show it a read later.
+                if out.lines == true, out.read == .landed { return out }
             }
             if i < polls - 1 { focusSleep(30_000) }
         }
-        return changed ? false : nil
+        if out.lines != true { out.lines = changed ? false : nil }
+        return out
     }
 
     /// Poll the focus of the app that gets the keys until it is an editable

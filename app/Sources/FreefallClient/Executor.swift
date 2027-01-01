@@ -844,10 +844,13 @@ public final class Executor {
                             planned: planned, cursor: cursor)
                     }
                 }
+                // Text with line breaks: the lines govern the line's own pass
+                // or fail (a cleared field may have sent); the verdict is the
+                // whole text's read-back, as on every other path.
                 if case .type(let text) = cmd, Self.checksLines(text) {
-                    let landed = linesLanded(text, before: valueBefore, in: f, bundle: typedBundle)
-                    observed["typed_landed"] = landed.map { $0 ? "true" : "false" }
-                    if landed == false {
+                    let lines = linesLanded(text, before: valueBefore, in: f, bundle: typedBundle)
+                    observed["typed_landed"] = lines.read?.verdict
+                    if lines.lines == false {
                         return ExecOutcome(ok: false, error: "\(Self.typedTextNotSeen): the keys were sent but \(f.describe) does "
                             + "not show every line of the text (the line breaks may have landed without it); check the screen "
                             + "before typing again", via: via, postedAt: t, observed: observed, planned: planned, cursor: cursor)
@@ -1132,9 +1135,18 @@ public final class Executor {
                                observed: observed, planned: planned, cursor: cursor)
         }
         observed["value"] = after
-        if Self.readBack(of: expected, before: before, after: after) == .landed {
-            observed["typed_landed"] = "true"  // the field showed one more occurrence of the text
+        // The verdict (`typed_landed`) is the whole text's read-back, the one
+        // standard, never `expected`'s: a trailing line break the field keeps
+        // is part of the text, and can show a read after the text before it
+        // (the last key out); one the field ends editing on cannot land (the
+        // line passes on `expected` as before, the verdict is false).
+        var whole = Self.readBack(of: text, before: before, after: after)
+        if whole != .landed, expected != text, !Self.isClearedAXValue(after),
+           waitForAXValue(field, matching: { Self.readBack(of: text, before: before, after: $0) == .landed }) != nil
+        {
+            whole = .landed
         }
+        observed["typed_landed"] = whole.verdict
         if clearsOnSend && Self.isClearedAXValue(after) {
             observed["detail"] = "the field held text and cleared after the line break; treated as sent"
         }
@@ -2240,9 +2252,10 @@ public final class Executor {
 
     /// What a field's value, read back after typing, says about the typed
     /// text: the one standard behind `typed_landed` on every path (Drive's
-    /// HID, pid-bound and Private typing through textLanded, the Background
-    /// fallback, the AX insert). `.landed` only when the value holds one more
-    /// occurrence of the text than it did before the keys. A value that
+    /// HID, pid-bound and Private typing through textLanded and, with line
+    /// breaks, linesLanded; the Background fallback; the AX insert), always
+    /// on the full text as typed. `.landed` only when the value holds one
+    /// more occurrence of the text than it did before the keys. A value that
     /// changed and shows the text without a new occurrence is `.shown`, not
     /// landed: the text may have been there all along (verify 3e: "Chrome"
     /// typed into a field holding "Chrome" that became "ChromeX" by an
