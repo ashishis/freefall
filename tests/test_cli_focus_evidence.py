@@ -690,3 +690,32 @@ def test_a_return_or_space_is_never_scored_on_the_brains_read(tmp_path):
     brain, sink, asked, _ = build(tmp_path / "s1", account=None, read=("element", desktop), task=SPOTLIGHT_TASK)
     timings = dispatch(brain, B2)
     assert asked == [UNKNOWN_FOCUS] and timings[2].extra["verdict"] == "deny" and sink.focus_reads == 0
+
+
+def test_the_brains_accounts_name_an_element_by_the_one_definition(tmp_path, monkeypatch):
+    """Verify 3m: `verified_focus` (a type line's account; `named_field` and
+    `delivery` through it) kept its own role test beside `read_element`'s.
+    Every namedness test in the brain calls input_focus.names_element, the
+    typed_account log's role included: with the definition swapped, the
+    accounts follow it."""
+    from freefall.brain import loop
+    from freefall.brain.loop import delivery, named_field, verified_focus
+
+    area = {"focus_role": "AXTextArea", "focus_name": "First Text View", "focus_editable": "true"}
+    assert verified_focus(area) == {"role": "AXTextArea", "title": "First Text View"}
+    assert verified_focus({**area, "focus_role": ""}) is None and verified_focus({**area, "focus_role": 7}) is None
+    assert named_field({**area, "focus_role": ""}) is None
+    assert delivery({**area, "focus_role": "", "focus_verified": "true"}) is None
+    brain, _, _, telemetry = build(tmp_path, task=B3_TASK)
+    landed = {"focus_role": "AXGroup", "focus_name": "desktop", "typed_bundle": "com.apple.finder"}
+    brain._log_typed_account(None, landed)
+    monkeypatch.setattr(loop, "names_element", lambda role: role == "AXOnlyThis")
+    assert verified_focus(area) is None and named_field(area) is None
+    assert delivery({**area, "focus_verified": "true"}) is None
+    only = {**area, "focus_role": "AXOnlyThis"}
+    assert verified_focus(only) == {"role": "AXOnlyThis", "title": "First Text View"}
+    assert delivery({**only, "focus_verified": "true", "typed_bundle": TEXTEDIT}).element["role"] == "AXOnlyThis"
+    brain._log_typed_account(None, landed)
+    logged = [e for e in all_events(telemetry) if e["type"] == "typed_account"]
+    assert [e.get("role") for e in logged] == ["AXGroup", None]
+    assert [e["bundle"] for e in logged] == ["com.apple.finder"] * 2 and all(e["account"] is False for e in logged)

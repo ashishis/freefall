@@ -886,11 +886,13 @@ def verified_focus(observed: object) -> dict | None:
     """The text input a client ack says has keyboard focus, as an element
     dict for the safety gate, or None. Only an editable, non-secure input
     the client checked itself counts (Drive mode reads AX focus after a
-    click and before typing). Untrusted app text: the name is capped."""
+    click and before typing), and only a named one, by the reader's one
+    definition (input_focus.names_element, as read_element; verify 3m found
+    a role test of its own here). Untrusted app text: the name is capped."""
     if not isinstance(observed, dict) or observed.get("focus_editable") != "true" or observed.get("focus_secure"):
         return None
     role = observed.get("focus_role")
-    if not isinstance(role, str) or not role or len(role) > 64:
+    if not names_element(role) or len(role) > 64:
         return None
     el: dict = {"role": role}
     name = observed.get("focus_name")
@@ -5003,7 +5005,8 @@ class Brain:
         _, kind, before, changes0, target = rb
         obs = res.observed if isinstance(res.observed, dict) else {}
         text = str(cmd.args.get("text") or "") if kind == "text" else ""
-        if kind == "text" and target is None and obs.get("focus_role"):
+        if kind == "text" and target is None and names_element(obs.get("focus_role")):
+            # The element the type's result names (input_focus.names_element, the one definition) is its target.
             target = {"role": obs["focus_role"], "title": obs.get("focus_name") or ""}
         secure = obs.get("focus_secure") == "true" or readback.is_secure(target) or bool(self._secure_focus)
         # A field named for a secret, or text that was a secret: never quoted back.
@@ -5372,7 +5375,9 @@ class Brain:
         if typed is None:
             landed = observed if isinstance(observed, dict) else {}
             role, bundle = landed.get("focus_role"), landed.get("typed_bundle")
-            extra = {k: v[:64] for k, v in (("role", role), ("bundle", bundle)) if isinstance(v, str) and v}
+            extra = {"role": role[:64]} if names_element(role) else {}  # named by the one definition
+            if isinstance(bundle, str) and bundle:
+                extra["bundle"] = bundle[:64]
             self._log("typed_account", account=False, **extra)
             return
         el = typed.element

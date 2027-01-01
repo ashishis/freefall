@@ -87,9 +87,11 @@ def take_copied_text(verb: str, observed: Any) -> str | None:
     return copied[:MAX_COPIED_CHARS]
 
 
-@dataclass
+@dataclass(frozen=True)
 class _Typing:
-    """A type line's verified input, read right before its keys go out."""
+    """A type line's verified input, read right before its keys go out.
+    Frozen with the record it carries (input_focus.FocusedInput): evidence
+    once read is never changed."""
 
     element: FocusedInput
     before: str | None  # the value before the keys; None: not read (no verdict)

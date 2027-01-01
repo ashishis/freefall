@@ -394,3 +394,20 @@ def test_a_line_break_keeps_asking_in_web_chat_and_single_line_fields():
         assert recheck(g, GROCERIES, BREAK, {**read, REPORTED_FOCUS: True}, app) is BREAK, (read, app)
     assert recheck(g, GROCERIES, BREAK, None, NOTES) is BREAK  # no read
     assert recheck(g, GROCERIES, BREAK, {"role": ""}, NOTES) is BREAK  # unreadable
+
+
+def test_the_clients_report_names_an_element_by_the_one_definition(monkeypatch):
+    """The conversion of a client's focus report on the wire path
+    (dispatch._report_element, behind `_focus_read_refused`'s "no role")
+    tests namedness with input_focus.names_element, the one definition the
+    CLI path's reader and brain use, rather than a role test of its own."""
+    from freefall.server import dispatch
+
+    bar = {"role": "AXTextField", "title": "Address and search bar"}
+    assert dispatch._report_element(bar) == bar
+    assert dispatch._report_element({"role": ""}) is None and dispatch._report_element({"role": 7}) is None
+    sent = "c_000000000003"
+    assert _focus_read_refused({**bar, "after_cmd": sent, "role": ""}, sent) == "no role"
+    monkeypatch.setattr(dispatch, "names_element", lambda role: role == "AXOnlyThis")
+    assert dispatch._report_element(bar) is None
+    assert dispatch._report_element({"role": "AXOnlyThis"}) == {"role": "AXOnlyThis"}

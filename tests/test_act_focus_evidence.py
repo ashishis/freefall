@@ -11,11 +11,12 @@ like the reports captured in the Tart guest (round 9). No AX, no OS input.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from dataclasses import replace
 
 import pytest
 
-from freefall.act.executor import Executor
+from freefall.act.executor import Executor, _Typing
 from freefall.act.input_focus import REFUSAL_DETAILS, FocusedInput, FocusRead, InputFocus
 from freefall.act.quartz import DryRunBackend
 from freefall.clock import SessionClock
@@ -432,3 +433,37 @@ def test_a_type_judged_on_a_read_posts_only_into_that_element():
     )
     ex = Executor(Posting(), SessionClock(), live=True, focus=FakeFocus(SPOTLIGHT, FocusRead.of(secure)))
     assert asyncio.run(ex.execute(replace(cmd, args={**cmd.args, **same}), None)).error == "secure_field"
+
+
+# ------------------------------------------------------------ evidence is immutable once read (fix round 14)
+def test_the_verifiers_mutation_fails_at_the_mutation_and_the_executor_keeps_the_named_elements_account():
+    """Verify 3m built a valid element read, set its stored element's role
+    to "" and typed through the real executor: refusal None, one event
+    posted, `focus_role: ''`. The record is frozen: the mutation raises, the
+    read is as it was read, and the type posts with the named element's own
+    account (role AXGroup), as a type into a named element that takes no
+    text does. The executor's carrier of a verified input (`_Typing`) is
+    frozen with the record it carries."""
+    desktop = FocusedInput(role="AXGroup", name="desktop", editable=False, pid=FINDER)
+    read = FocusRead.of(desktop)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        read.element.role = ""
+    assert read.kind == "element" and read.element is desktop and desktop.role == "AXGroup"
+    res, backend = run("type bench", FakeFocus(FINDER, read, bundle="com.apple.finder"))
+    assert res.error is None and backend.posted
+    assert res.observed == {
+        "focus_role": "AXGroup",
+        "focus_name": "desktop",
+        "focus_editable": "false",
+        "typed_bundle": "com.apple.finder",
+    }
+    spot = FakeFocus(SPOTLIGHT, FocusRead.of(field(["", "bench"])), bundle="com.apple.Spotlight")
+    refusal, typing, landed_on = Executor(Posting(), SessionClock(), live=True, focus=spot)._focus_check(
+        parse_line('type "bench"')
+    )
+    assert refusal is None and landed_on is None and typing.before == ""
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        typing.before = "bench"
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        typing.element.editable = False
+    assert _Typing.__dataclass_params__.frozen

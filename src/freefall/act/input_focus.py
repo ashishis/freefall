@@ -50,6 +50,17 @@ element with role "" of such an object, the executor's rule saw an element
 and let a type post unconfirmed, and the brain's conversion of the same
 report saw none.
 
+The evidence is immutable once read: the focused-input record
+(`FocusedInput`) and the read that carries it (`FocusRead`) are frozen, so
+an element read holds a named element for its lifetime and not only at
+construction, and code that needs a different value makes a new record
+(verify 3m: a valid read had its stored element's role set to "" afterwards,
+the read stayed an element read and a type posted on it). The definition
+is literally one: every namedness test on the brain's side, the CLI path's
+(`brain.loop.verified_focus`, `read_element`, the read-back target and the
+typed_account log) and the wire path's (`server.dispatch._report_element`)
+alike, calls `names_element`; none keeps a role test of its own.
+
 The executor refuses a line into the focused field (`goes_to_focused_field`:
 typing, Return with any modifiers, Space with Shift at most, held or pressed)
 as `focus_refusal` says, unless the brain sends it again confirmed:
@@ -152,19 +163,23 @@ BROWSER_BUNDLES = frozenset(
 
 def names_element(role: object) -> TypeGuard[str]:
     """The one definition of a named element, for the reader (FocusRead.of),
-    the executor's rule (focus_refusal, over the read it makes) and the
-    brain's conversion of the executor's read (brain.loop.read_element)
-    alike: its role was actually read, a non-empty string. A focused object
-    whose AXRole cannot be read names no element (verify 3l)."""
+    the executor's rule (focus_refusal, over the read it makes) and every
+    test of a focus report on the brain's side (brain.loop.read_element and
+    verified_focus on the CLI path, server.dispatch._report_element on the
+    wire path) alike: its role was actually read, a non-empty string. A
+    focused object whose AXRole cannot be read names no element (verify
+    3l). No consumer keeps a role test of its own (verify 3m)."""
     return isinstance(role, str) and bool(role)
 
 
-@dataclass
+@dataclass(frozen=True)
 class FocusedInput:
     """The focused element as the reader names it (InputFocus.swift
     FocusedInput). `name` and `identifier` are untrusted app text, capped.
     `named` is the one definition (`names_element`) on this object: a read
-    holds one as its element only when it is."""
+    holds one as its element only when it is. Frozen: evidence once read is
+    never changed (verify 3m set a stored element's role to "" after a valid
+    read); a different value is a new record."""
 
     role: str = ""
     subrole: str = ""
@@ -204,7 +219,9 @@ class FocusRead:
     Accessibility), `nothing` (the app answered: nothing has focus),
     `unnamed` (the app named a focused object whose role cannot be read:
     no element, by the one definition, `names_element`) or `element`, the
-    only kind that holds one, and always a named one."""
+    only kind that holds one, and always a named one. Frozen, as is the
+    record it holds: neither changes after construction, so what
+    `__post_init__` checked holds for the read's lifetime (verify 3m)."""
 
     kind: str
     element: FocusedInput | None = None

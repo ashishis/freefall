@@ -9,6 +9,8 @@ a fake over the few reads the reader makes.
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
 from freefall.act import input_focus as fx
@@ -601,3 +603,32 @@ def test_a_type_on_a_focused_object_with_no_role_is_the_unread_focus_refusal():
     assert not fx.same_element(read.element, {"role": "", "title": "desktop"})
     # The named cases are as they were: the desktop named by its role proceeds, a password field forces.
     assert fx.focus_refusal(parse_line('type "bench"'), FocusRead.of(finder_el()), **kw) is None
+
+
+# ------------------------------------------------------------ evidence is immutable once read (fix round 14)
+def test_the_evidence_cannot_be_changed_after_it_is_read():
+    """Verify 3m: a valid element read had its stored element's role set to
+    "" afterwards; the read stayed `element`, the refusal came back None and
+    a type posted. The evidence objects are frozen: the focused-input record
+    and the read that carries it cannot be changed after construction, so
+    the mutation itself fails and an element read holds a named element for
+    its lifetime, not only at construction. A different value is a new
+    record."""
+    read = FocusRead.of(fx.FocusedInput(role="AXGroup", name="desktop", pid=FINDER))
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        read.element.role = ""
+    for name in ("role", "subrole", "name", "identifier", "editable", "secure", "chrome", "pid", "read_value"):
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            setattr(read.element, name, None)
+    for name, value in (("kind", "unnamed"), ("element", None)):
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            setattr(read, name, value)
+    assert (read.kind, read.element.role, read.element.named) == ("element", "AXGroup", True)
+    assert fx.focus_refusal(parse_line('type "bench"'), read, secure_input=False, browser=False) is None
+    # The reader's own description of a focused object is the same frozen record.
+    ax = FakeAX(focused_app=FINDER, front=FINDER, focus={FINDER: ("element", finder_desktop())}, bundles=BUNDLES)
+    live = InputFocus(ax).read_keys_focus()[1]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        live.element.role = ""
+    assert live.element.role == "AXGroup" and live.element.read_value() is None
+    assert fx.FocusedInput.__dataclass_params__.frozen and FocusRead.__dataclass_params__.frozen

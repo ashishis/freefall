@@ -48,6 +48,7 @@ from ..elements import _clean_text
 from ..redact import redact
 from ..typed_text import scrub as scrub_typed
 from ..platforms import resolve_platform
+from ..act.input_focus import names_element
 from ..act.keys import normalize_key
 from ..safety.gate import (
     FLOOR_UNASKED_NOTE,
@@ -824,11 +825,13 @@ def _focus_read_refused(f, sent) -> str:
 
 def _report_element(f: dict) -> dict | None:
     """An ax_focus report as the gate's element: {role, title?, dialog?,
-    chrome_ui?}. `chrome_ui` is the client's chrome marker (Mac client: the
-    walk up the element's parents reached the window with no AXWebArea), only
-    when it is a real boolean; a page cannot set it."""
+    chrome_ui?}, or None when it names no element, by the reader's one
+    definition (input_focus.names_element: its role was read). `chrome_ui`
+    is the client's chrome marker (Mac client: the walk up the element's
+    parents reached the window with no AXWebArea), only when it is a real
+    boolean; a page cannot set it."""
     role, title, context = (_clean_text(f.get(k)) for k in ("role", "title", "context"))
-    if not role:
+    if not names_element(role):
         return None
     el = {"role": role[:64]}
     if title:
