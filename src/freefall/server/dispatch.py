@@ -1529,16 +1529,46 @@ class SessionBrain(Brain):
                 return bundle
         return None
 
-    def focus_app_bundle(self):
+    def focus_app_bundle(self, since: int = 0):
         """The bundle id of the app the client names as having the keyboard,
         system-wide, when it is not the app in front (client.state
         `focus_app_bundle`: Spotlight's panel over the app in front, which
-        NSWorkspace never names). From the latest report; the sequence
-        evidence first checks that a report came after the shortcut
-        (Brain._sequence_check, report_after). None when absent (the app in
-        front has the keys) or malformed."""
-        bundle = self.executor.s.state.get("focus_app_bundle")
-        return bundle if isinstance(bundle, str) and 0 < len(bundle) <= 255 else None
+        NSWorkspace never names), from the latest report, when the read that
+        produced it began after the command with serial `since` finished:
+        beside the bundle the report names the last command the client had
+        finished when that read began (`focus_app_after`), as ax_focus names
+        its `after_cmd`. The client keeps the bundle it last read and every
+        report republishes it until a read replaces it (its reads run on
+        their own tick, and only with Accessibility trusted), so a report
+        that arrives after a shortcut can carry a read from before it, which
+        the report's arrival time cannot show (verify 3c). None when absent
+        (the app in front has the keys), malformed, without the marker, read
+        before `since`, or marked with a line this session never sent."""
+        s = self.executor.s
+        bundle = s.state.get("focus_app_bundle")
+        if not isinstance(bundle, str) or not 0 < len(bundle) <= 255:
+            return None
+        after = _cmd_serial(s.state.get("focus_app_after"))
+        if not after or after < since or after > s.serial:
+            return None
+        return bundle
+
+    async def focus_app_bundle_after(self, since: int):
+        """`focus_app_bundle(since)`, waited for up to FOCUS_REPORT_LAG_S: the
+        client reads the panel on its own tick once the line finished, and a
+        Return planned right after the query may come before that read's
+        report. None when none comes in time (the line then asks as before)."""
+        deadline = time.monotonic() + FOCUS_REPORT_LAG_S
+        while (bundle := self.focus_app_bundle(since)) is None:
+            if time.monotonic() >= deadline or self._stopping():
+                return None
+            await asyncio.sleep(0.05)
+        return bundle
+
+    def ran_serial(self) -> int:
+        """The serial of the line that just ran, the last this session sent
+        (`sent_cmd_id`), for the sequence chain and the opener; 0 when none."""
+        return _cmd_serial(self.executor.s.sent_cmd_id)
 
     async def report_after(self, t: float):
         """The client's report (client.state) that came after monotonic time

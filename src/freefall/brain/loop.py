@@ -619,8 +619,8 @@ TABLE_OLDER = "the element table is older than the frame, so what the line lands
 # still reports as the app keys go to (the address bar), and a plain Return
 # or Space right after the agent typed a query into the app search it
 # opened with Cmd+Space and can see open (_opener_seen: Spotlight has the
-# keyboard, client.state focus_app_bundle, or is in front, or a search
-# field has focus): the result for that query. Exactly
+# keyboard, client.state focus_app_bundle read after the query was typed,
+# or is in front, or a search field has focus): the result for that query. Exactly
 # Cmd+Space itself, nothing else held, is a system hotkey, not a Space into
 # an unknown focus (gate.space_hotkey).
 ADDRESS_BAR_EVIDENCE = "the address bar of {app}, focused by press cmd+l just before"
@@ -3035,11 +3035,16 @@ class Brain:
         # "address" (a browser's address bar), "" (neither). Only a hint:
         # `_opener_seen` decides whether it is open.
         self._in_opener = ""
+        # The serial of the shortcut that opened it (ran_serial): the client's
+        # report of the app search with the keyboard counts only from a read
+        # after that shortcut finished, never one carried over from before it.
+        self._opener_serial = 0
         # The last lines that ran, oldest first: (line, the bundle id of the
-        # app its keys went to as planned or reported, when its result came),
-        # for the sequence evidence (_sequence_evidence). A line that failed,
-        # was refused or skipped breaks it; waits and says pass through.
-        self._ran_chain: list[tuple[Command, str | None, float]] = []
+        # app its keys went to as planned or reported, when its result came,
+        # its serial), for the sequence evidence (_sequence_evidence). A line
+        # that failed, was refused or skipped breaks it; waits and says pass
+        # through.
+        self._ran_chain: list[tuple[Command, str | None, float, int]] = []
         # After a Start-key line on Windows: when it was sent (event-loop time)
         # and the ring's change count before it; the next key line waits for
         # Start (_hold_for_start). None: no hold.
@@ -5163,7 +5168,7 @@ class Brain:
             self._ran_chain.clear()
             return
         app = (plan or {}).get("app") or self.reported_keys_app()
-        self._ran_chain.append((cmd, app if isinstance(app, str) else None, time.monotonic()))
+        self._ran_chain.append((cmd, app if isinstance(app, str) else None, time.monotonic(), self.ran_serial()))
         del self._ran_chain[:-3]
 
     def _unread_ask(self, cmd: Command, verdict: Verdict) -> bool:
@@ -5192,10 +5197,11 @@ class Brain:
           of a one-line query, with the app search still what has the keys
           (`_in_opener`) and seen open, in a client report that came after
           the shortcut ran (`_opener_seen`: Spotlight has the keyboard while
-          another app stays in front, or is the app in front, or a search
-          field has focus; the shortcut alone shows nothing opened): the
-          search's result for that query (APP_SEARCH_EVIDENCE). A query with
-          a line break already opened what it found: no evidence.
+          another app stays in front, in a read the client began after the
+          query was typed, or is the app in front, or a search field has
+          focus; the shortcut alone shows nothing opened): the search's
+          result for that query (APP_SEARCH_EVIDENCE). A query with a line
+          break already opened what it found: no evidence.
 
         `focused`: what had focus when the line was planned. Nothing with a
         key held, and never for element lines (they carry their element).
@@ -5211,7 +5217,7 @@ class Brain:
         if not chain or self.gate.held or v not in ("type", "press"):
             return ""
         platform = resolve_platform(self.cfg.platform)
-        last, last_app, last_t = chain[-1]
+        last, last_app, last_t, last_serial = chain[-1]
         if v == "type":
             bar = {"cmd", "l"} if platform == "macos" else {"control", "l"}
             if last.verb != "press" or chord_keys(last.args["keys"]) != bar or leaves_field_at(a["text"]) >= 0:
@@ -5237,7 +5243,12 @@ class Brain:
             return ""
         if await self.report_after(chain[-2][2]) is None:
             return ""  # no report of the client's since the shortcut ran: what it opened is unseen
-        if not self._opener_seen(focused):
+        # Spotlight's panel shows only in the client's read of which app has
+        # the keyboard, and only a read begun after the query was typed
+        # counts: the shortcut toggles, and a read begun within its latency
+        # can still see the panel it is closing. The client reads on its own
+        # tick, so the read after the query may still be on its way.
+        if not self._opener_seen(focused, since=last_serial) and not await self._panel_seen_after(last_serial):
             return ""  # the shortcut ran, but nothing on screen shows the app search open
         return APP_SEARCH_EVIDENCE.format(query=quote(query[:80]))
 
@@ -9412,7 +9423,7 @@ class Brain:
             return "address" if apps and not any(CHAT_APPS.search(app) for app in apps) else ""
         return self._in_opener if (keys <= OPENER_KEYS or keys in OPENER_COMBOS) else ""
 
-    def _opener_seen(self, focused: list[dict]) -> bool:
+    def _opener_seen(self, focused: list[dict], since: int | None = None) -> bool:
         """Is the app search or address bar a shortcut opened (`_in_opener`)
         on screen now? Only when the brain can see it: what has focus (as
         planned, or as the client reports it now) is a search field, such as
@@ -9420,8 +9431,12 @@ class Brain:
         the app search, the launcher itself is the app in front, or has the
         keyboard while another app stays in front (Spotlight's panel, which
         the Mac client names in client.state focus_app_bundle and never as
-        the app in front). A shortcut that opened nothing (Super on i3,
-        cmd+space bound to something else) leaves focus in the chat box,
+        the app in front), in a read the client began after command serial
+        `since` finished (by default the shortcut that opened it,
+        `_opener_serial`: the client republishes the bundle it last read
+        until a read replaces it, and one from before the shortcut shows
+        nothing the shortcut did). A shortcut that opened nothing (Super on
+        i3, cmd+space bound to something else) leaves focus in the chat box,
         where Return sends. Fails closed: any error is no."""
         if not self._in_opener:
             return False
@@ -9436,9 +9451,24 @@ class Brain:
             launcher = APP_SEARCH_APPS.get(platform)
             if launcher and isinstance(front, str) and launcher.search(front.strip()):
                 return True
-            keys = self.focus_app_bundle()
-            bundle = APP_SEARCH_BUNDLES.get(platform)
-            return bool(bundle and isinstance(keys, str) and keys.strip().casefold() == bundle)
+            return self._app_search_panel(self.focus_app_bundle(since=self._opener_serial if since is None else since))
+        except Exception:
+            return False
+
+    def _app_search_panel(self, keys) -> bool:
+        """Is `keys`, the bundle id the client names for the app with the
+        keyboard while another stays in front, the app search's
+        (APP_SEARCH_BUNDLES: whole, case aside)?"""
+        bundle = APP_SEARCH_BUNDLES.get(resolve_platform(self.cfg.platform))
+        return bool(bundle and isinstance(keys, str) and keys.strip().casefold() == bundle)
+
+    async def _panel_seen_after(self, since: int) -> bool:
+        """The client names the app search as the app with the keyboard, in
+        a read it began after command serial `since` finished, waited for
+        briefly (focus_app_bundle_after: the client reads on its own tick).
+        Fails closed: any error is no."""
+        try:
+            return self._app_search_panel(await self.focus_app_bundle_after(since))
         except Exception:
             return False
 
@@ -9593,7 +9623,12 @@ class Brain:
             self._typed_since_click = ""
         if sent:
             self._typed = self._typed_since_click = ""
-        self._in_opener = self._opener_after(cmd)
+        opener = self._opener_after(cmd)
+        if opener == "app" and self._in_opener != "app":
+            # The shortcut that opened the app search: the client's report of
+            # it with the keyboard counts only from a read after this line.
+            self._opener_serial = self.ran_serial()
+        self._in_opener = opener
 
     def _send_key(self, cmd: Command, focused: list[dict]) -> tuple[str, str, str]:
         """What a send sends: how (Return, or the click line), the app and
@@ -10820,12 +10855,27 @@ class Brain:
         """The frontmost app's name, when the client reports it (None: unknown)."""
         return None
 
-    def focus_app_bundle(self) -> str | None:
+    def focus_app_bundle(self, since: int = 0) -> str | None:
         """The bundle id of the app the client names as having the keyboard
         now, system-wide, when it is another than the app in front
-        (client.state focus_app_bundle: Spotlight's panel over Finder). None
-        here, when the app in front has the keys, and when unknown."""
+        (client.state focus_app_bundle: Spotlight's panel over Finder), from
+        a read the client began after the command with serial `since`
+        finished (the report names that command, focus_app_after). None
+        here, when the app in front has the keys, when unknown, and when the
+        read may predate `since`."""
         return None
+
+    async def focus_app_bundle_after(self, since: int) -> str | None:
+        """`focus_app_bundle(since)`, waited for briefly (SessionBrain): the
+        client reads the panel on its own tick once a line finished, and a
+        line planned right after may come before that read's report. No
+        wait here."""
+        return self.focus_app_bundle(since=since)
+
+    def ran_serial(self) -> int:
+        """The serial of the line that just ran (SessionBrain: the last this
+        session sent), for the sequence chain and the opener. 0 here."""
+        return 0
 
     def state_hints(self) -> list[str]:
         """Planner lines from the client's state report (none here)."""

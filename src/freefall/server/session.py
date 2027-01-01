@@ -1267,8 +1267,10 @@ class Session:
                 self.state.pop("frames_held_since", None)
                 self.state.pop("page_unreadable", None)  # absent: the page reads again
                 # And for the app with the keyboard when it is not the app in
-                # front (Spotlight's panel): absent, the app in front has it.
+                # front (Spotlight's panel) and the command its read followed:
+                # absent, the app in front has it.
                 self.state.pop("focus_app_bundle", None)
+                self.state.pop("focus_app_after", None)
                 self.state.update(d)
                 self.state_t = time.monotonic()
                 front_now = (self.state.get("frontmost_app"), self.state.get("frontmost_bundle"))

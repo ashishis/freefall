@@ -546,6 +546,13 @@ public struct ClientState: Codable, Equatable, Sendable {
     /// other app can be; never Freefall itself; never in Private mode.
     /// Absent: the app in front has the keys, or the client cannot tell.
     public var focus_app_bundle: String? = nil
+    /// cmd_id of the last command the client had finished when it began the
+    /// read that produced `focus_app_bundle`; sent only beside it. The client
+    /// keeps the bundle it last read and a report republishes it until a read
+    /// replaces it, so a report after a Cmd+Space may still carry a read from
+    /// before it: the brain takes the bundle as a sign of what its own lines
+    /// did only from a read that began after them.
+    public var focus_app_after: String? = nil
     public var pointer: Point
     public var ax_focus: Focus?
     /// While the app holds every frame (a password field it cannot hide,

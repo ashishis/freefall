@@ -165,13 +165,34 @@ async def report(ws, r):
     await state(ws, name, bundle, **(extra[0] if extra else {}))
 
 
+# In a report's other fields, focus_app_after READ_NOW stands for the cmd_id
+# of the line the report follows: the client read which app has the keyboard
+# after that line finished (ClientSession.lastFocusAppAfter, the last command
+# it had run when the read began). In the first report, before any line, the
+# client leaves the marker out, as a real client that has run nothing does.
+READ_NOW = object()
+
+
+def stamped(r, cmd_id):
+    """Report `r` with READ_NOW resolved to `cmd_id` (left out when None)."""
+    name, bundle, *extra = r
+    if not extra or extra[0].get("focus_app_after") is not READ_NOW:
+        return r
+    fields = {k: v for k, v in extra[0].items() if k != "focus_app_after"}
+    if cmd_id is not None:
+        fields["focus_app_after"] = cmd_id
+    return (name, bundle, fields)
+
+
 def drive(monkeypatch, lines, after=None, refuse=None, first=("Safari", SAFARI), task=TASK, settle=0.05):
     """A Drive session on a Mac client whose focus reads fail: the planner
     writes `lines`, every line is acked ok (or refused with the error
     `refuse[line]`), and after each ack the client reports `after(line)`
     (an (app name, bundle id) pair, with any other client.state fields as
     a third item; None keeps the first report; False sends no report) with
-    no focus. Returns (lines sent, confirm requests, safety.finished events).
+    no focus; a focus_app_after of READ_NOW in those fields is the acked
+    line's cmd_id (`stamped`). Returns (lines sent, confirm requests,
+    safety.finished events).
     Unattended: a confirm request the client may auto-approve is answered
     yes; a forced one (auto_confirm_allowed False) nobody can answer, so it
     is answered no and ends the run."""
@@ -184,7 +205,7 @@ def drive(monkeypatch, lines, after=None, refuse=None, first=("Safari", SAFARI),
         caps = ["ax.elements"]  # the Mac client reads element tables (Drive: by capability)
         async with client("drive", platform="macos", drive_consent=True, capabilities=caps) as (ws, s):
             s.cfg.provider = "openrouter:test/planner"
-            await report(ws, first)
+            await report(ws, stamped(first, None))  # before any line: a panel read then names no command
             # With a table for the frame, a key line with no named focus is a
             # blind read, which asks whatever the confirmations setting.
             text = dict(n=1, role="AXStaticText", title="Welcome", x=4, y=10, w=40, h=6)
@@ -216,7 +237,7 @@ def drive(monkeypatch, lines, after=None, refuse=None, first=("Safari", SAFARI),
                         await asyncio.sleep(settle)  # after the brain noted the line that moved focus
                         r = after(c["line"]) if after else None
                         if r is not False:
-                            await report(ws, first if r is None else r)
+                            await report(ws, stamped(first if r is None else r, c["cmd_id"]))
 
     asyncio.run(go())
     return sent, asked, finished
@@ -307,10 +328,18 @@ SEARCH = ["press cmd+space", 'type "Chrome"', "press return"]
 # the app in front: the client reports its bundle id as client.state
 # focus_app_bundle (ClientSession.panelBundle, a bundle under /System only),
 # and the brain's visibility check reads it (Brain._opener_seen,
-# APP_SEARCH_BUNDLES).
+# APP_SEARCH_BUNDLES). The client keeps the bundle it last read and every
+# report carries it until a read replaces it (its reads run on their own
+# tick, and only with Accessibility trusted), so beside the bundle it names
+# the last command it had finished when that read began (focus_app_after):
+# the brain takes the bundle only from a read after the query was typed,
+# never one carried over from before the shortcut (verify 3c).
 SPOTLIGHT_BUNDLE = "com.apple.Spotlight"
 FINDER_FRONT = ("Finder", FINDER)
-SPOTLIGHT_KEYS = ("Finder", FINDER, {"focus_app_bundle": SPOTLIGHT_BUNDLE})
+SPOTLIGHT_KEYS = ("Finder", FINDER, {"focus_app_bundle": SPOTLIGHT_BUNDLE, "focus_app_after": READ_NOW})
+# The bundle as the client had read it before any line ran (no marker), and
+# kept in its cache since.
+SPOTLIGHT_CACHED = ("Finder", FINDER, {"focus_app_bundle": SPOTLIGHT_BUNDLE})
 
 
 def spotlight_after(line):
@@ -355,6 +384,36 @@ def test_spotlight_open_before_the_shortcut_and_closed_by_it_gives_no_evidence(m
     # cmd+space closed it, and every report since names Finder alone. The
     # older report is no evidence for the Return.
     sent, asked, _ = drive(monkeypatch, SEARCH, first=SPOTLIGHT_KEYS, after=lambda line: FINDER_FRONT)
+    assert sent == SEARCH[:2] and len(forced(asked)) == 1, (sent, asked)
+
+
+def test_spotlight_closed_by_the_shortcut_but_still_cached_by_the_client_forces_the_return(monkeypatch):
+    # Verify 3c's reproduction: Spotlight was open (the first report names
+    # it, read before any line), cmd+space closed it, and the client never
+    # read again (no Accessibility, or its tick did not come), so every
+    # report since republishes the cached bundle. The reports arrive after
+    # the shortcut, but their bundle was read before it: no evidence.
+    sent, asked, finished = drive(monkeypatch, SEARCH, first=SPOTLIGHT_CACHED, after=lambda line: SPOTLIGHT_CACHED)
+    assert sent == SEARCH[:2] and len(forced(asked)) == 1, (sent, asked)
+    assert UNKNOWN_FOCUS in asked[0]["summary"]
+    assert not [f for f in finished if f["outcome"] == "allow" and "cmd+space" in f["reason"]], finished
+
+
+def test_a_bundle_read_before_the_query_was_typed_is_not_yet_evidence_for_the_return(monkeypatch):
+    # The client read Spotlight with the keyboard right after the shortcut
+    # (its marker names the shortcut, the session's first line) and never
+    # since: a read that begins within Spotlight's toggle latency can still
+    # see the panel the shortcut is closing. Only a read after the query was
+    # typed, well after the toggle took effect, counts.
+    at_shortcut = ("Finder", FINDER, {"focus_app_bundle": SPOTLIGHT_BUNDLE, "focus_app_after": "c_000000000001"})
+    sent, asked, _ = drive(monkeypatch, SEARCH, first=FINDER_FRONT, after=lambda line: at_shortcut)
+    assert sent == SEARCH[:2] and len(forced(asked)) == 1, (sent, asked)
+
+
+def test_a_bundle_marked_with_a_line_never_sent_gives_no_evidence(monkeypatch):
+    # A marker naming a command this session has not sent is no proof of anything.
+    later = ("Finder", FINDER, {"focus_app_bundle": SPOTLIGHT_BUNDLE, "focus_app_after": "c_000000000099"})
+    sent, asked, _ = drive(monkeypatch, SEARCH, first=FINDER_FRONT, after=lambda line: later)
     assert sent == SEARCH[:2] and len(forced(asked)) == 1, (sent, asked)
 
 

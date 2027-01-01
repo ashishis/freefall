@@ -231,6 +231,7 @@ public final class ClientSession {
     var lastFocusAfter: String?  // the last command run when `lastFocus` was read
     var lastFocusBundle: String?  // the bundle id of the app `lastFocus` was read in
     var lastFocusApp: String?  // the app with the keyboard when it is not the app in front (`readFocusApp`)
+    var lastFocusAppAfter: String?  // the last command run when `lastFocusApp` was read (`focus_app_after`)
     var lastRanCmd: String?  // cmd_id of the last command this client finished
     var lastFinishedAt: Double?  // session clock, when `lastRanCmd` finished
     /// The companion parked in a corner for the command in flight (`moveOwnPill`).
@@ -1785,15 +1786,15 @@ public final class ClientSession {
             then()
             return
         }
-        let trusted = AXPermission.trusted
+        let trusted = focusReadTrusted()
         let app = appForAX(config.targetApp, capturer?.bound)
         let after = lastRanCmd
         let bundle = app?.bundleIdentifier
-        let readContainer = readFocusContainer
+        let read = readFocusNow, readContainer = readFocusContainer
         let readApp = readFocusApp
         let frontPID = frontmostApp()?.processIdentifier
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let f = trusted ? AXSearch.focus(of: app) : nil
+            let f = trusted ? read(app) : nil
             let container = trusted ? readContainer(app) : nil
             let focusApp = trusted ? readApp(frontPID) : nil
             DispatchQueue.main.async {
@@ -1803,8 +1804,13 @@ public final class ClientSession {
                     self.lastFocusAfter = after
                     self.lastFocusBundle = bundle
                     self.lastFocusApp = focusApp
+                    self.lastFocusAppAfter = after
                     self.focusGuard.record(container, at: self.clock.now())
                 }
+                // Without Accessibility nothing was read: the report carries
+                // the panel's bundle as last read, with the command that read
+                // followed (`focus_app_after`), so the brain can tell the
+                // read predates the lines it ran since.
                 self.lastState = nil
                 self.publishState(force: true)
                 then()
@@ -1830,26 +1836,32 @@ public final class ClientSession {
         // (`after_cmd`): the brain discards a read that a later focus-moving
         // command may have made stale, however late the read arrives. It also
         // names the app it was read in (`bundle`): the report that first names
-        // a new front app still carries this read of the app before.
+        // a new front app still carries this read of the app before. The
+        // panel's bundle (`focus_app_bundle`) carries the same command marker
+        // (`focus_app_after`): a report republishes the bundle as last read
+        // until a read replaces it, and the brain takes it only from a read
+        // that began after its own lines.
         if unbound {
             lastFocus = nil  // the focus of a process no longer (or not yet) shared
             lastFocusApp = nil
-        } else if AXPermission.trusted, !readingFocus {
+            lastFocusAppAfter = nil
+        } else if focusReadTrusted(), !readingFocus {
             readingFocus = true
             let app = appForAX(config.targetApp, capturer?.bound)
             let after = lastRanCmd
             let bundle = app?.bundleIdentifier
-            let readContainer = readFocusContainer
+            let read = readFocusNow, readContainer = readFocusContainer
             let readMenu = readMenuSnapshot
             // The app with the keyboard when it is not the one in front
-            // (Spotlight's panel): read with the focus. When it changed, the
-            // report goes out now, not a tick later: nothing else in the
-            // report need change (the app in front stays the same), and no
-            // activation announces a panel.
+            // (Spotlight's panel): read with the focus. When it changed, or
+            // the command its read followed did, the report goes out now, not
+            // a tick later: nothing else in the report need change (the app in
+            // front stays the same), no activation announces a panel, and the
+            // brain waits for a read after the line it just ran.
             let readApp = readFocusApp
             let frontPID = front?.processIdentifier
             DispatchQueue.global(qos: .utility).async { [weak self] in
-                let f = AXSearch.focus(of: app)
+                let f = read(app)
                 let container = readContainer(app)
                 let menu = readMenu(app)
                 let focusApp = readApp(frontPID)
@@ -1858,13 +1870,14 @@ public final class ClientSession {
                     self.lastFocus = f
                     self.lastFocusAfter = after
                     self.lastFocusBundle = bundle
-                    let keysMoved = self.lastFocusApp != focusApp
+                    let panelMoved = self.lastFocusApp != focusApp || (focusApp != nil && self.lastFocusAppAfter != after)
                     self.lastFocusApp = focusApp
+                    self.lastFocusAppAfter = after
                     let t = self.clock.now()
                     self.focusGuard.record(container, at: t)
                     if let menu { self.recordMenu(menu, at: t) }
                     self.readingFocus = false
-                    if keysMoved { self.publishState(force: true) }
+                    if panelMoved { self.publishState(force: true) }
                 }
             }
         }
@@ -1882,8 +1895,11 @@ public final class ClientSession {
             frontPID: front?.processIdentifier, keysPID: keysPID)
         s.keys_bundle = Self.keysBundle(keysPID.flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier })
         // Never in Private mode: keys go to the shared app's process there,
-        // never to a panel, and another app's identity is not sent.
+        // never to a panel, and another app's identity is not sent. Beside
+        // the bundle, the last command that had run when it was read: the
+        // brain trusts no bundle read before the lines it ran since.
         s.focus_app_bundle = config.isPrivate ? nil : lastFocusApp
+        s.focus_app_after = s.focus_app_bundle == nil ? nil : lastFocusAppAfter
         s.frames_held = framesHeld?.why.rawValue
         s.frames_held_since = framesHeld?.since
         s.page_unreadable = pageUnreadable ? true : nil

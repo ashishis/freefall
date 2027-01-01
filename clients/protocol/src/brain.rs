@@ -195,6 +195,11 @@ pub struct ClientState {
     /// in front). Absent: the app in front has the keys.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus_app_bundle: Option<String>,
+    /// cmd_id of the last command the client had finished when it began the
+    /// read that produced `focus_app_bundle`; only beside it. The brain takes
+    /// the bundle only from a read after its own lines ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_app_after: Option<String>,
     pub pointer: Point,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drive_consent: Option<bool>,

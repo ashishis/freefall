@@ -905,7 +905,7 @@ def test_the_launcher_with_the_keyboard_is_the_app_search(monkeypatch):
     and sends nothing."""
     script = ['press cmd+space\ntype "whatsapp"\npress return\n', MESSAGE]
     brain, _, asked, ks = _opener_brain(monkeypatch, "macos", script, front="WhatsApp", seen=False)
-    brain.focus_app_bundle = lambda: "com.apple.Spotlight" if brain._in_opener else None
+    brain.focus_app_bundle = lambda since=0: "com.apple.Spotlight" if brain._in_opener else None
     asyncio.run(brain.run(LATE))
     assert asked == [] and not ks.stopped
 
@@ -916,7 +916,7 @@ def test_another_app_with_the_keyboard_is_no_app_search(monkeypatch, bundle):
     # id belongs: the first Return after the shortcut is a send, as before.
     script = [SENT_FIRST, 'press cmd+space\ntype "Running late"\npress return\n']
     brain, _, asked, ks = _opener_brain(monkeypatch, "macos", script, front="WhatsApp", seen=False)
-    brain.focus_app_bundle = lambda: bundle if brain._in_opener else None
+    brain.focus_app_bundle = lambda since=0: bundle if brain._in_opener else None
     asyncio.run(brain.run(LATE))
     assert len(asked) == 1 and "already sent in turn 1" in asked[0][1], asked
 

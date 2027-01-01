@@ -85,7 +85,9 @@ extension ClientSession {
     }
 
     /// A forced report with focus read now in the app it reads, tagged with
-    /// the last command it finished. Main thread.
+    /// the last command it finished. Without Accessibility nothing is read
+    /// and the report carries the panel's bundle as last read, with the
+    /// command that read followed (`focus_app_after`). Main thread.
     func reportFocusNow(then: @escaping () -> Void = {}) {
         guard mayTalk else { then(); return }
         guard !privateUnbound, focusReadTrusted() else {
@@ -109,6 +111,7 @@ extension ClientSession {
                 self.lastFocusAfter = after
                 self.lastFocusBundle = bundle
                 self.lastFocusApp = focusApp
+                self.lastFocusAppAfter = after
                 self.focusGuard.record(container, at: self.clock.now())
                 self.publishState(force: true)
                 then()
