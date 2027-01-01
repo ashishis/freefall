@@ -1,0 +1,365 @@
+"""The CLI's focus reader (act/input_focus.py): what the keyboard lands on,
+read as the Mac client reads it (Executor.swift, InputFocus.swift), over the
+brain's own Accessibility (pyobjc). Shaped like the reports captured in the
+Tart guest on Jan 1 2027 (PROGRESS.md, round 9): Safari's password field
+(Secure Input on, the app names no focused element), Safari's address bar,
+Spotlight's search field over Finder, Finder's desktop. No AX, no OS input:
+a fake over the few reads the reader makes.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from freefall.act import input_focus as fx
+from freefall.act.input_focus import FocusRead, InputFocus, delivered_bundle, goes_to_focused_field, read_back
+from freefall.commands import parse_line
+
+OWN, FINDER, SAFARI, SPOTLIGHT, PANEL = 7, 360, 12131, 423, 999
+SPOTLIGHT_PATH = "/System/Library/CoreServices/Spotlight.app"
+SAFARI_PATH = "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app"
+FINDER_PATH = "/System/Library/CoreServices/Finder.app"
+PANEL_PATH = "/Applications/Other Launcher.app"
+
+
+class El:
+    """One AX element: its attributes and its parent."""
+
+    def __init__(self, pid, parent=None, **attrs):
+        self.pid = pid
+        self.parent = parent
+        self.attrs = attrs
+
+
+class FakeAX:
+    """The reads the reader makes, answered from a script."""
+
+    def __init__(self, *, focused_app=None, front=None, focus=None, bundles=None, secure_input=None, own=OWN):
+        self._focused_app = focused_app  # pid, or None: the system-wide read failed
+        self._front = front
+        self._focus = focus or {}  # pid -> ("element", El) | ("nothing", None) | ("unreadable", None)
+        self._bundles = bundles or {}
+        self._secure_input = secure_input
+        self._own = own
+        self.reads: list = []
+
+    def own_pid(self):
+        return self._own
+
+    def front_pid(self):
+        return self._front
+
+    def focused_app_pid(self):
+        return self._focused_app
+
+    def focused_element(self, pid):
+        self.reads.append(pid)
+        return self._focus.get(pid, ("unreadable", None))
+
+    def attr(self, el, name):
+        return el.attrs.get(name)
+
+    def parent(self, el):
+        return el.parent
+
+    def pid_of(self, el):
+        return el.pid
+
+    def bundle_of(self, pid):
+        return self._bundles.get(pid, (None, None))
+
+    def secure_input_pid(self):
+        return self._secure_input
+
+
+def window(pid, *roles):
+    """A parent chain ending at the window: the element's parents, nearest
+    first, as `roles` names them, under AXWindow and AXApplication."""
+    app = El(pid, AXRole="AXApplication")
+    node = El(pid, app, AXRole="AXWindow")
+    for role in reversed(roles):
+        node = El(pid, node, AXRole=role)
+    return node
+
+
+# The reports as captured live.
+def spotlight_field(value=""):
+    return El(
+        SPOTLIGHT,
+        window(SPOTLIGHT, "AXGroup"),
+        AXRole="AXTextField",
+        AXSubrole="AXSearchField",
+        AXPlaceholderValue="Spotlight Search",
+        AXIdentifier="SpotlightSearchField",
+        AXValue=value,
+    )
+
+
+def safari_bar(value="about:blank"):
+    return El(
+        SAFARI,
+        window(SAFARI, "AXToolbar", "AXGroup"),
+        AXRole="AXTextField",
+        AXDescription="smart search field",
+        AXPlaceholderValue="Search or enter website name",
+        AXIdentifier="WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD",
+        AXValue=value,
+    )
+
+
+def page_field(value=""):
+    # Safari's page field (Name): a text field under the web area, with empty names.
+    return El(
+        SAFARI,
+        window(
+            SAFARI,
+            "AXSplitGroup",
+            "AXTabGroup",
+            "AXGroup",
+            "AXGroup",
+            "AXScrollArea",
+            "AXWebArea",
+            "AXGroup",
+            "AXGroup",
+        ),
+        AXRole="AXTextField",
+        AXTitle="",
+        AXDescription="",
+        AXPlaceholderValue="",
+        AXValue=value,
+    )
+
+
+def finder_desktop():
+    return El(FINDER, window(FINDER, "AXScrollArea"), AXRole="AXGroup", AXDescription="desktop")
+
+
+BUNDLES = {
+    FINDER: ("com.apple.finder", FINDER_PATH),
+    SAFARI: ("com.apple.Safari", SAFARI_PATH),
+    SPOTLIGHT: ("com.apple.Spotlight", SPOTLIGHT_PATH),
+    PANEL: ("com.example.launcher", PANEL_PATH),
+}
+
+
+# ------------------------------------------------------------ the read-back classifier
+def test_read_back_is_a_new_occurrence_of_the_whole_text():
+    assert read_back("TextEdit", "", "TextEdit") == "landed"  # Spotlight, live
+    assert read_back("https://example.com", "about:blank", "https://example.com") == "landed"  # Safari's bar, live
+    assert read_back("Chrome", "Chrome", "ChromeX") == "shown"  # changed and shows it, no new occurrence
+    assert read_back("Chrome", "Chrome", "Chrome") == "not_seen"
+    assert read_back("Chrome", "", "") == "not_seen"
+    assert read_back("Chrome", "", "Chrom") == "not_seen"
+    assert read_back("", "", "x") == "not_seen"
+    assert read_back("a b", "", "a b") == "landed"  # NBSP normalizes
+    assert read_back("a\nb", "", "a\r\nb") == "landed"  # line endings normalize
+    assert read_back("aa", "aa", "aaaa") == "landed"  # counted without overlap: 2 > 1
+
+
+def test_which_text_is_checked_for_landing():
+    assert fx.checks_landing("TextEdit") and fx.checks_landing("https://example.com")
+    assert not fx.checks_landing("cats\n") and not fx.checks_landing("a\tb") and not fx.checks_landing("")
+    assert not fx.checks_landing("\n") and not fx.checks_landing("x" * 501)
+
+
+# ------------------------------------------------------------ which lines reach the focus
+@pytest.mark.parametrize(
+    "line, goes",
+    [
+        ("type hello", True),
+        ("press return", True),
+        ("press cmd+return", True),
+        ("press shift+return", True),
+        ("press space", True),
+        ("press shift+space", True),
+        ("press cmd+space", False),  # a system shortcut
+        ("press control+space", False),
+        ("press cmd+l", False),
+        ("press escape", False),
+        ("hold return", True),
+        ("hold space", True),
+        ("hold shift", False),
+        ("click 10 10", False),
+        ("wait 100", False),
+    ],
+)
+def test_lines_that_put_keys_into_the_focused_field(line, goes):
+    assert goes_to_focused_field(parse_line(line)) is goes
+
+
+# ------------------------------------------------------------ the delivered bundle rule
+def test_the_app_in_front_is_named_whatever_its_path():
+    assert delivered_bundle(SAFARI, SAFARI, OWN, "com.apple.Safari", SAFARI_PATH) == "com.apple.Safari"
+    assert delivered_bundle(FINDER, FINDER, OWN, "com.apple.Notes", "/Applications/Notes.app") == "com.apple.Notes"
+
+
+def test_a_panel_with_the_keyboard_is_named_only_under_system():
+    assert delivered_bundle(SPOTLIGHT, FINDER, OWN, "com.apple.Spotlight", SPOTLIGHT_PATH) == "com.apple.Spotlight"
+    assert delivered_bundle(PANEL, FINDER, OWN, "com.apple.Spotlight", PANEL_PATH) is None
+    assert (
+        delivered_bundle(PANEL, FINDER, OWN, "com.apple.Spotlight", "/System/Volumes/Data/Applications/X.app") is None
+    )
+    assert delivered_bundle(PANEL, FINDER, OWN, "com.apple.Spotlight", None) is None
+    assert delivered_bundle(OWN, OWN, OWN, "ai.freefall.app", "/Applications/Freefall.app") is None
+    assert delivered_bundle(None, FINDER, OWN, "com.apple.finder", FINDER_PATH) is None
+    assert delivered_bundle(FINDER, FINDER, OWN, "", FINDER_PATH) is None
+    assert delivered_bundle(FINDER, FINDER, OWN, "x" * 256, FINDER_PATH) is None
+
+
+# ------------------------------------------------------------ the focus as read
+def test_spotlight_over_finder_is_read_in_spotlight():
+    """Live: lsappinfo names Finder in front, the system-wide focused
+    application is Spotlight, whose field is a search field named by its
+    placeholder, in Spotlight's window (browser-chrome walk: a window with
+    no web area)."""
+    ax = FakeAX(
+        focused_app=SPOTLIGHT,
+        front=FINDER,
+        focus={SPOTLIGHT: ("element", spotlight_field("TextEdit")), FINDER: ("element", finder_desktop())},
+        bundles=BUNDLES,
+    )
+    pid, read = InputFocus(ax).read_keys_focus()
+    assert pid == SPOTLIGHT and ax.reads == [SPOTLIGHT]
+    f = read.element
+    assert (f.role, f.subrole, f.name, f.identifier) == (
+        "AXTextField",
+        "AXSearchField",
+        "Spotlight Search",
+        "SpotlightSearchField",
+    )
+    assert f.editable and not f.secure and f.chrome is True and f.pid == SPOTLIGHT
+    assert f.read_value() == "TextEdit"
+    assert f.report() == {
+        "focus_role": "AXTextField",
+        "focus_subrole": "AXSearchField",
+        "focus_name": "Spotlight Search",
+        "focus_id": "SpotlightSearchField",
+        "focus_editable": "true",
+        "focus_chrome": "true",
+    }
+    assert InputFocus(ax).delivered_bundle(SPOTLIGHT) == "com.apple.Spotlight"
+
+
+def test_the_system_wide_read_failing_falls_back_to_the_app_in_front():
+    """Live: the system-wide focused-application read answers
+    kAXErrorCannotComplete in some idle states; the app in front is read then."""
+    ax = FakeAX(focused_app=None, front=SAFARI, focus={SAFARI: ("element", safari_bar())}, bundles=BUNDLES)
+    pid, read = InputFocus(ax).read_keys_focus()
+    assert pid == SAFARI and read.element.identifier == "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD"
+    assert read.element.name == "smart search field" and read.element.chrome is True
+    assert InputFocus(ax).delivered_bundle(SAFARI) == "com.apple.Safari"
+
+
+def test_this_process_is_never_the_one_read():
+    ax = FakeAX(focused_app=OWN, front=FINDER, focus={FINDER: ("element", finder_desktop())})
+    pid, read = InputFocus(ax).read_keys_focus()
+    assert pid == FINDER and ax.reads == [FINDER]
+
+
+def test_no_app_to_read_is_unreadable():
+    pid, read = InputFocus(FakeAX(focused_app=None, front=None)).read_keys_focus()
+    assert pid is None and read.kind == "unreadable"
+
+
+def test_a_page_field_is_not_chrome_and_finders_desktop_is_no_input():
+    ax = FakeAX(focused_app=SAFARI, front=SAFARI, focus={SAFARI: ("element", page_field())})
+    f = InputFocus(ax).read_keys_focus()[1].element
+    assert (
+        f.editable
+        and f.chrome is False
+        and f.name == ""
+        and f.report()
+        == {
+            "focus_role": "AXTextField",
+            "focus_editable": "true",
+            "focus_chrome": "false",
+        }
+    )
+    ax = FakeAX(focused_app=FINDER, front=FINDER, focus={FINDER: ("element", finder_desktop())})
+    f = InputFocus(ax).read_keys_focus()[1].element
+    assert not f.editable and not f.secure and f.name == "desktop" and f.read_value() is None
+
+
+def test_a_walk_that_reaches_no_window_leaves_chrome_unknown():
+    deep = El(SAFARI, None, AXRole="AXTextField")
+    node = deep
+    for _ in range(50):
+        node.parent = El(SAFARI, None, AXRole="AXGroup")
+        node = node.parent
+    ax = FakeAX(focused_app=SAFARI, front=SAFARI, focus={SAFARI: ("element", deep)})
+    f = InputFocus(ax).read_keys_focus()[1].element
+    assert f.chrome is None and "focus_chrome" not in f.report()
+    area = El(SAFARI, window(SAFARI), AXRole="AXWebArea")
+    ax = FakeAX(focused_app=SAFARI, front=SAFARI, focus={SAFARI: ("element", area)})
+    assert InputFocus(ax).read_keys_focus()[1].element.chrome is False
+
+
+def test_a_password_field_by_role_or_subrole_is_secure_and_never_read():
+    secure = El(
+        SAFARI,
+        window(SAFARI, "AXWebArea", "AXGroup"),
+        AXRole="AXTextField",
+        AXSubrole="AXSecureTextField",
+        AXValue="hunter2",
+    )
+    ax = FakeAX(focused_app=SAFARI, front=SAFARI, focus={SAFARI: ("element", secure)})
+    f = InputFocus(ax).read_keys_focus()[1].element
+    assert f.secure and f.report()["focus_secure"] == "true" and f.report()["focus_editable"] == "false"
+    assert f.read_value() is None
+    by_role = El(SAFARI, window(SAFARI), AXRole="AXSecureTextField")
+    ax = FakeAX(focused_app=SAFARI, front=SAFARI, focus={SAFARI: ("element", by_role)})
+    assert InputFocus(ax).read_keys_focus()[1].element.secure
+
+
+# ------------------------------------------------------------ secure or unread
+def secure(read, *, secure_input=False, browser=False):
+    return fx.secure_or_unread(read, secure_input=secure_input, browser=browser)
+
+
+def test_safaris_password_field_as_captured_forces():
+    """Live: Safari turns Secure Input on and answers kAXErrorNoValue for its
+    focused element while the password field has the keyboard."""
+    ax = FakeAX(focused_app=None, front=SAFARI, focus={SAFARI: ("nothing", None)}, bundles=BUNDLES, secure_input=SAFARI)
+    reader = InputFocus(ax)
+    pid, read = reader.read_keys_focus()
+    assert read.kind == "nothing" and reader.secure_input_on() and reader.is_browser(pid)
+    assert secure(read, secure_input=True, browser=True)
+    assert secure(read, secure_input=True, browser=False)  # Secure Input alone is enough
+    assert secure(read, secure_input=False, browser=True)  # a browser naming nothing alone is enough
+
+
+def test_nothing_focused_outside_a_browser_is_not_a_password_field():
+    assert not secure(FocusRead.nothing())
+
+
+def test_an_unreadable_focus_forces():
+    assert secure(FocusRead.unreadable())
+
+
+def test_a_readable_field_forces_only_when_it_is_secure():
+    ax = FakeAX(focused_app=SAFARI, front=SAFARI, focus={SAFARI: ("element", safari_bar())})
+    assert not secure(InputFocus(ax).read_keys_focus()[1], browser=True)
+    secure_el = El(SAFARI, window(SAFARI), AXRole="AXTextField", AXSubrole="AXSecureTextField")
+    ax = FakeAX(focused_app=SAFARI, front=SAFARI, focus={SAFARI: ("element", secure_el)})
+    assert secure(InputFocus(ax).read_keys_focus()[1])
+
+
+def test_secure_input_held_by_this_process_does_not_count():
+    assert not InputFocus(FakeAX(secure_input=OWN)).secure_input_on()
+    assert InputFocus(FakeAX(secure_input=SAFARI)).secure_input_on()
+    assert not InputFocus(FakeAX(secure_input=None)).secure_input_on()
+
+
+def test_browsers_by_bundle_id():
+    ax = FakeAX(bundles=BUNDLES)
+    reader = InputFocus(ax)
+    assert reader.is_browser(SAFARI) and not reader.is_browser(FINDER) and not reader.is_browser(None)
+    ax = FakeAX(bundles={1: ("com.google.Chrome", "/Applications/Google Chrome.app"), 2: ("org.mozilla.firefox", "/x")})
+    assert InputFocus(ax).is_browser(1) and InputFocus(ax).is_browser(2)
+
+
+def test_without_a_mac_the_reader_is_off(monkeypatch):
+    monkeypatch.setattr(fx.sys, "platform", "win32")
+    assert fx.make_input_focus(True) is None
+    monkeypatch.setattr(fx.sys, "platform", "darwin")
+    assert fx.make_input_focus(False) is None

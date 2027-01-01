@@ -115,7 +115,13 @@ pub struct CommandResult {
     /// one more occurrence of the text than before the keys, "false" when
     /// read back without one, which a passing line can carry too, absent
     /// when unreadable), beside the verified input's `focus_role`,
-    /// `focus_subrole` and `focus_name`. The verdict travels, never the text.
+    /// `focus_subrole`, `focus_name`, `focus_id` (its accessibility
+    /// identifier) and `focus_chrome` ("true" when the input sits in the
+    /// app's own window with no web area over it: a browser's address bar;
+    /// "false" for a page's field). The brain scores the Return after its
+    /// own query in Spotlight, and after its own address typed into a
+    /// browser's address bar, on this account. The verdict travels, never
+    /// the text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed: Option<Map<String, Value>>,
 }

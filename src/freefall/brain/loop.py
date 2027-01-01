@@ -613,21 +613,30 @@ TABLE_OLDER = "the element table is older than the frame, so what the line lands
 # Focus evidence for common sequences (Brain._with_sequence_evidence). The
 # gate asks, whatever the confirmations setting, for a key line whose target
 # nobody could name; unattended, that ask is never answered and the run
-# dies. Three sequences the brain itself ran are evidence of the target
+# dies. Four sequences the brain itself ran are evidence of the target
 # (a closed list, each judged by the gate again with the evidence as what
 # the line lands on): `type` right after Cmd+L in a browser the client
-# still reports as the app keys go to (the address bar), and a plain Return
+# still reports as the app keys go to (the address bar); a plain Return
 # or Space right after the agent typed a query into the app search it
 # opened with Cmd+Space, when the client's own account of that type says
 # its keys went into a search field of the app search itself and the field
 # then showed the query (_typed_into_app_search: the type result's
 # typed_bundle and typed_landed with the verified input's role, subrole
 # and name; a focus read after the fact shows where the keyboard is when
-# it runs, not where the typing went, verify 3d): the result for that query. Exactly
+# it runs, not where the typing went, verify 3d): the result for that query;
+# and a plain Return right after Cmd+L then one line typed, when that
+# type's own account says its keys went into a browser's own address bar
+# (typed_bundle a browser, the verified input an address bar by its
+# identifier or name with the client's chrome marker, gate.browser_address_bar)
+# and the bar then showed the address (_typed_into_address_bar): the page
+# at that address (Basics Bench run 2, B1). Exactly
 # Cmd+Space itself, nothing else held, is a system hotkey, not a Space into
 # an unknown focus (gate.space_hotkey).
 ADDRESS_BAR_EVIDENCE = "the address bar of {app}, focused by press cmd+l just before"
 APP_SEARCH_EVIDENCE = "the app search opened by press cmd+space, with the query {query} typed just before"
+ADDRESS_BAR_RETURN_EVIDENCE = (
+    "the address bar of {app}, focused by press cmd+l, with the address {text} typed just before"
+)
 # The asks that evidence answers: the gate named no target, or the decider
 # scored the line with none. Anything named (credentials, a payment, a
 # system item, a close) asks as before.
@@ -907,7 +916,9 @@ class Delivery:
 def delivery(observed: object) -> Delivery | None:
     """The `Delivery` a type line's result carries, or None when the client
     verified no input for it (no focus_verified: an older client, a read
-    that failed, nothing editable, a password field)."""
+    that failed, nothing editable, a password field). The element carries
+    the input's identifier (`focus_id`, as `id`) and the client's chrome
+    marker (`focus_chrome`, as `chrome_ui`) when the result names them."""
     if not isinstance(observed, dict) or observed.get("focus_verified") != "true":
         return None
     el = verified_focus(observed)
@@ -916,6 +927,14 @@ def delivery(observed: object) -> Delivery | None:
     subrole = observed.get("focus_subrole")
     if isinstance(subrole, str) and subrole.strip():
         el["subrole"] = subrole.strip()[:64]
+    ident = observed.get("focus_id")
+    if isinstance(ident, str) and ident.strip():
+        el["id"] = ident.strip()[:80]
+    chrome = observed.get("focus_chrome")
+    if chrome in ("true", "false"):
+        # The client's chrome marker (gate.chrome_marked): the input sits in
+        # the app's own window with no web area over it; a page cannot set it.
+        el["chrome_ui"] = chrome == "true"
     bundle = observed.get("typed_bundle")
     if not isinstance(bundle, str) or not 0 < len(bundle) <= 255:
         bundle = None
@@ -4932,6 +4951,7 @@ class Brain:
             secure=secure,
             mail_body=kind == "text" and self._mail_body(target),
             client_checked=obs.get("focus_verified") == "true",
+            client_landed=obs.get("typed_landed") == "true",
             focus_moved=obs.get("focus_changed") == "true",
             fresh_frame=lambda: self._fresh_frame_after(posted_t),
             redact=lambda s: scrub_secrets(redact(s)),
@@ -5267,6 +5287,14 @@ class Brain:
           here, however fresh: it shows where the keyboard is when it runs,
           not where the typing went (verify 3d). A query with a line break
           already opened what it found: no evidence.
+        - a plain Return right after `press cmd+l` (Control+L off macOS)
+          then `type` of one line, when the client's own account of that
+          type says its keys went into a browser's own address bar (the
+          app a browser, the input an address bar by identifier or name
+          with the chrome marker) and the bar then showed the address
+          (`_typed_into_address_bar`): the page at that address
+          (ADDRESS_BAR_RETURN_EVIDENCE). An address that runs code instead
+          (javascript:, data:, file:, vbscript:) is no evidence.
 
         Nothing with a key held, and never for element lines (they carry
         their element). Fails closed: any error is no evidence."""
@@ -5297,13 +5325,24 @@ class Brain:
             if float(report.get("front_changed_t") or 0.0) > last.t:
                 return ""  # another app came forward after the Cmd+L
             return ADDRESS_BAR_EVIDENCE.format(app=last.app)
-        if platform != "macos" or len(chain) < 2 or chord_keys(a["keys"]) not in ({"return"}, {"space"}):
+        if len(chain) < 2 or chord_keys(a["keys"]) not in ({"return"}, {"space"}):
             return ""
         opener = chain[-2].cmd
-        if opener.verb != "press" or chord_keys(opener.args["keys"]) != {"cmd", "space"} or last.cmd.verb != "type":
+        if opener.verb != "press" or last.cmd.verb != "type":
             return ""
         query = last.cmd.args["text"]
-        if not query.strip() or has_line_break(query) or leaves_field_at(query) >= 0 or self._in_opener != "app":
+        if not query.strip() or has_line_break(query) or leaves_field_at(query) >= 0:
+            return ""
+        bar = {"cmd", "l"} if platform == "macos" else {"control", "l"}
+        if chord_keys(opener.args["keys"]) == bar:
+            # The address typed into the bar, as the type's own account says
+            # (never a focus read after the fact), then its plain Return.
+            if chord_keys(a["keys"]) != {"return"} or _gate.script_scheme(query):
+                return ""
+            if not self._typed_into_address_bar(last.typed):
+                return ""
+            return ADDRESS_BAR_RETURN_EVIDENCE.format(app=last.typed.bundle, text=quote(query[:80]))
+        if platform != "macos" or chord_keys(opener.args["keys"]) != {"cmd", "space"} or self._in_opener != "app":
             return ""
         # Where the query went is what the client captured while typing it
         # (RanLine.typed), never a focus read after the fact: a read shows
@@ -5329,6 +5368,18 @@ class Brain:
             return False
         role = str(typed.element.get("role") or "")
         return role in _gate.SINGLE_LINE_ROLES and is_search_field(typed.element)
+
+    def _typed_into_address_bar(self, typed: Delivery | None) -> bool:
+        """The client's account of a type line says its keys went into a
+        browser's own address bar (the app a browser with an address bar,
+        gate.floor_bar_browser; the input a single-line field with an
+        address-bar identifier or name and the client's chrome marker,
+        gate.browser_address_bar: a page's field can carry the name but not
+        the marker) and that bar then showed one more occurrence of the
+        typed address than before the keys. Anything less is no."""
+        if typed is None or typed.landed is not True or not isinstance(typed.bundle, str):
+            return False
+        return _gate.floor_bar_browser(typed.bundle) and _gate.browser_address_bar(typed.element)
 
     async def _with_sequence_evidence(self, cmd: Command, verdict: Verdict, frame, context: str, plan: dict | None):
         """A line that asks because nobody could name what it lands on
@@ -7877,7 +7928,7 @@ class Brain:
             # line again with the yes.
             remember_typed(cmd.args.get("text"), "password")
             self.print(f"  {cmd.raw}: the client says the focused field is or may be a password field, asking first")
-            self._log("secure_field_ask", line=cmd.raw)
+            self._log("secure_field_ask", line=cmd.raw, forced=True, reason=SECURE_FOCUS_REASON)
             self._secure_focus = True  # Space and Return there ask too
             self._restore_gate(held, typed_state)
             await self._start_retry(cmd, frame)

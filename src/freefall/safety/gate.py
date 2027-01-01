@@ -2031,7 +2031,14 @@ def submits_one_line(text: str) -> bool:
         return False
     if not body.strip() or not plain_line(body):
         return False
-    return not _SCRIPT_SCHEME.match("".join(ch for ch in body if unicodedata.category(ch) != "Cf"))
+    return not script_scheme(body)
+
+
+def script_scheme(address: str) -> bool:
+    """`address` starts with a scheme that runs code or reads local files in
+    an address bar (javascript:, data:, file:, vbscript:), read with format
+    characters removed ("java\\u200bscript:")."""
+    return bool(_SCRIPT_SCHEME.match("".join(ch for ch in address if unicodedata.category(ch) != "Cf")))
 
 
 def presses_return(cmd: Command, held: Iterable[str] = ()) -> bool:
@@ -5893,7 +5900,7 @@ class SafetyGate:
             typed = cmd.verb in TEXT_VERBS and not self.chords()
             text = self.typed_line + (cmd.args["text"] if typed else "")
             first = re.split(r"[\r\n]", text, maxsplit=1)[0]
-            if _SCRIPT_SCHEME.match("".join(ch for ch in first if unicodedata.category(ch) != "Cf")):
+            if script_scheme(first):
                 v = Verdict("confirm", SCRIPT_BAR_REASON, v.risk, v.decision_ms, v.backend, force=True)
         if v.action == "allow" and (again := self._floor_chord(cmd)):
             v = Verdict("confirm", again, v.risk, v.decision_ms, v.backend, force=v.force)

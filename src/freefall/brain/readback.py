@@ -78,6 +78,9 @@ OK, FAILED, UNREAD = "ok", "failed", "unread"
 # a read-back that is feedback only leaves it out, as the lines after ran.
 REST_NOT_RUN = "The rest of this reply was not run. "
 SECURE_NOT_READ = "typed into a secure field, not read back"
+# The client read the field it typed into and saw the text land there
+# (typed_landed "true"): the read-back of a client the brain cannot read.
+CLIENT_READ_BACK = "read back by the client: the field showed the text"
 TEXT_NOT_IN_FIELD = (
     "{line}: read back, {field} does not hold the typed text; it holds {holds}. "
     "{rest}Fix the field first (focus it, select all, type again), "
@@ -324,11 +327,15 @@ def judge_text(
     field_before: dict | None = None,
     redact: Callable[[str], str] = lambda s: s,
     quote_value: bool = True,
+    client_landed: bool = False,
 ) -> Readback:
     """A typing line, read back. `field_after`: the typed-into field in a
     read made after the line; `field_before`: the same field read before it.
     `client_checked`: the client read the text in the field itself when it
-    typed (Mail's body through its text markers).
+    typed (Mail's body through its text markers). `client_landed`: the
+    client's own read-back of the field it typed into showed the text land
+    (typed_landed "true"): with no read of the brain's own, that is the
+    read-back; a read of its own still judges the field.
 
     Failed only when the text is surely not there: the field is empty, or
     holds just what it held before the line. A value that changed but does
@@ -344,7 +351,7 @@ def judge_text(
         # text-marker read counts, and a line that ran passed it.
         return Readback(OK if client_checked else UNREAD, "text")
     if field_after is None:
-        return Readback(UNREAD, "text")
+        return Readback(OK, "text", note=CLIENT_READ_BACK) if client_landed else Readback(UNREAD, "text")
     value = field_after.get("value")
     if not isinstance(value, str) or (not _norm(value) and client_checked):
         # No value, or an empty one where the client saw the text land: a
@@ -440,6 +447,7 @@ class Context:
     secure: bool = False
     mail_body: bool = False
     client_checked: bool = False
+    client_landed: bool = False  # the client's own read-back saw the text land (typed_landed "true")
     focus_moved: bool = False  # the client saw focus move with the line
     # A frame captured after the line, and frames not held (a password field
     # check holds them): without one the screen is not known.
@@ -520,6 +528,7 @@ def _judge(kind: str, line: str, text: str, ctx: Context, after: list[dict] | No
             field_before=find(ctx.before, ctx.target),
             redact=ctx.redact,
             quote_value=ctx.quote_value,
+            client_landed=ctx.client_landed,
         )
     if kind == "value":
         return judge_value(line, find(ctx.before, ctx.target), find(after, ctx.target))

@@ -454,4 +454,20 @@ import Testing
         #expect(f.holds(CGPoint(x: 30, y: 5)) && !f.holds(CGPoint(x: 40, y: 5)))
         #expect(FocusedInput(role: "AXTextArea", editable: true).holds(CGPoint(x: 999, y: 999)))  // no frame: cannot tell
     }
+
+    @Test func theReportCarriesTheIdentifierAndTheChromeMarker() {
+        // Safari's address bar as captured live (round 9): its identifier,
+        // and the walk up its parents reached the window past no web area.
+        let bar = FocusedInput(role: "AXTextField", editable: true, name: "smart search field",
+                               identifier: "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD", chrome: true)
+        #expect(bar.report["focus_id"] == "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD" && bar.report["focus_chrome"] == "true")
+        let page = FocusedInput(role: "AXTextField", editable: true, chrome: false)
+        #expect(page.report["focus_chrome"] == "false" && page.report["focus_id"] == nil)
+        let unknown = FocusedInput(role: "AXTextField", editable: true, identifier: String(repeating: "x", count: 100))
+        #expect(unknown.report["focus_chrome"] == nil && unknown.report["focus_id"]?.count == 80)
+        #expect(AXSearch.chromeWalk(focusRole: "AXTextField", ancestors: ["AXGroup", "AXToolbar", "AXWindow"]) == true)
+        #expect(AXSearch.chromeWalk(focusRole: "AXTextField", ancestors: ["AXGroup", "AXGroup", "AXWebArea", "AXScrollArea", "AXWindow"]) == false)
+        #expect(AXSearch.chromeWalk(focusRole: "AXTextField", ancestors: ["AXGroup"]) == nil)
+        #expect(AXSearch.chromeWalk(focusRole: "AXWebArea", ancestors: ["AXWindow"]) == false)
+    }
 }

@@ -447,4 +447,29 @@ import Testing
         let afterLost = ex.backgroundTypeFallback("cats\n", planned: [OSEvent(.unicode, text: "cats\n")], pid: 42, field: lost)
         #expect(!afterLost.ok && afterLost.observed["typed_landed"] == nil, "\(afterLost.error ?? "") \(afterLost.observed)")
     }
+
+    @Test func theInputsIdentifierAndChromeMarkerTravelWithTheAccount() {
+        // Safari's address bar as captured live (round 9): the app in front,
+        // its identifier, the chrome walk true; the bar held "about:blank"
+        // selected and showed the address after the keys.
+        var bar = Self.field(pid: Self.finder, before: "about:blank", after: "https://example.com", subrole: "",
+                             name: "smart search field")
+        bar.identifier = "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD"
+        bar.chrome = true
+        let (ex, _) = executor(keyboard: Self.finder, focus: { _ in .element(bar) })
+        ex.bundleOfPID = { _ in "com.apple.Safari" }
+        let out = ex.execute(.type(text: "https://example.com"), mapping: Self.m)
+        #expect(out.ok && out.observed["typed_landed"] == "true" && out.observed["typed_bundle"] == "com.apple.Safari", "\(out.observed)")
+        #expect(out.observed["focus_id"] == "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD" && out.observed["focus_chrome"] == "true")
+        #expect(out.observed["focus_subrole"] == nil && out.observed["focus_name"] == "smart search field")
+        // A page's field under the web area: the marker says so.
+        var page = Self.field(pid: Self.finder, subrole: "", name: "")
+        page.chrome = false
+        let (ex2, _) = executor(keyboard: Self.finder, focus: { _ in .element(page) })
+        let out2 = ex2.execute(.type(text: "Chrome"), mapping: Self.m)
+        #expect(out2.observed["focus_chrome"] == "false" && out2.observed["focus_id"] == nil && out2.observed["focus_name"] == nil)
+        // A walk that ended before the window: no marker either way.
+        let (ex3, _) = executor(keyboard: Self.finder, focus: { _ in .element(Self.field(pid: Self.finder)) })
+        #expect(ex3.execute(.type(text: "Chrome"), mapping: Self.m).observed["focus_chrome"] == nil)
+    }
 }

@@ -648,3 +648,123 @@ def test_a_query_with_a_line_break_gives_no_evidence_for_the_return_after_it(mon
     sent, asked, _ = drive(monkeypatch, lines, first=FINDER_FRONT, after=spotlight_after, typed=spotlight_typed)
     assert "press return" not in sent, sent
     assert forced(asked), asked
+
+
+# ------------------------------------------------------------ (d) Return after the URL typed into the bar
+# The Mac client's account of a type into Safari's address bar, as captured
+# live (round 9): a text field named "smart search field" with Safari's
+# identifier, in the browser's own chrome (focus_chrome: the walk up its
+# parents reached the window with no web area).
+SAFARI_BAR = {
+    "focus_role": "AXTextField",
+    "focus_name": "smart search field",
+    "focus_id": "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD",
+    "focus_chrome": "true",
+}
+CHROME = "com.google.Chrome"
+CHROME_BAR = {"focus_role": "AXTextField", "focus_name": "Address and search bar", "focus_chrome": "true"}
+FIREFOX = "org.mozilla.firefox"
+FIREFOX_BAR = {"focus_role": "AXTextField", "focus_id": "urlbar-input", "focus_chrome": "true"}
+GO = ["press cmd+l", 'type "https://example.com"', "press return"]
+
+
+def test_delivery_reads_the_identifier_and_the_chrome_marker():
+    from freefall.brain.loop import delivery
+
+    d = delivery(typed_into(SAFARI, **SAFARI_BAR))
+    assert d.bundle == SAFARI and d.landed is True
+    assert d.element == {
+        "role": "AXTextField",
+        "title": "smart search field",
+        "id": "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD",
+        "chrome_ui": True,
+    }
+    page = delivery(typed_into(SAFARI, focus_role="AXTextField", focus_chrome="false"))
+    assert page.element == {"role": "AXTextField", "chrome_ui": False}
+    odd = delivery(typed_into(SAFARI, focus_role="AXTextField", focus_chrome="maybe", focus_id="x" * 200))
+    assert "chrome_ui" not in odd.element and odd.element["id"] == "x" * 80
+
+
+@pytest.mark.parametrize(
+    "browser, bar",
+    [(SAFARI, SAFARI_BAR), (CHROME, CHROME_BAR), (FIREFOX, FIREFOX_BAR)],
+    ids=["safari by id and name", "chrome by name", "firefox by id"],
+)
+def test_return_after_the_agents_own_url_in_the_address_bar_is_scored_on_the_address(monkeypatch, browser, bar):
+    sent, asked, finished = drive(
+        monkeypatch, GO, first=("Browser", browser), typed=lambda line: typed_into(browser, **bar)
+    )
+    assert sent == GO and asked == [], asked
+    # The URL has no space, so the type is scored by the decider alone; the
+    # Return is scored on the address typed into the bar.
+    ret = [f for f in finished if f["outcome"] == "allow" and "address bar" in f["reason"] and "cmd+l" in f["reason"]]
+    assert len(ret) == 1 and ret[0]["cmd_id"].endswith("3"), finished
+    assert '"https://example.com"' in ret[0]["reason"] and browser in ret[0]["reason"], finished
+
+
+@pytest.mark.parametrize(
+    "account",
+    [
+        typed_into(SAFARI, landed="false", **SAFARI_BAR),
+        typed_into(SAFARI, landed=None, **SAFARI_BAR),
+        typed_into(FINDER, **SAFARI_BAR),
+        typed_into(None, **SAFARI_BAR),
+        typed_into(SAFARI, **{**SAFARI_BAR, "focus_chrome": "false"}),
+        typed_into(SAFARI, **{k: v for k, v in SAFARI_BAR.items() if k != "focus_chrome"}),
+        typed_into(SAFARI, focus_role="AXTextField", focus_name="Search", focus_chrome="true"),
+        typed_into(SAFARI, **{**SAFARI_BAR, "focus_role": "AXTextArea"}),
+        None,
+    ],
+    ids=[
+        "not landed",
+        "not read back",
+        "finder's field",
+        "no app named",
+        "a page field with the bar's name",
+        "the bar's name without the chrome marker",
+        "a search field in the chrome",
+        "a text area",
+        "no account",
+    ],
+)
+def test_anything_less_than_the_bar_showing_the_address_still_forces_the_return(monkeypatch, account):
+    sent, asked, _ = drive(monkeypatch, GO, typed=lambda line: account)
+    assert sent == GO[:2] and len(forced(asked)) == 1 and UNKNOWN_FOCUS in asked[0]["summary"], (sent, asked)
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["press cmd+l", 'type "javascript:alert(1)"', "press return"],
+        ["press cmd+l", 'type "https://example.com"', "press cmd+return"],
+        ["press cmd+l", 'type "https://example.com"', "press space"],
+        ["press cmd+l", 'type "https://example.com"', 'type " "', "press return"],
+    ],
+    ids=["a script address", "cmd+return", "space", "more typed between"],
+)
+def test_other_sequences_around_the_bar_still_force(monkeypatch, lines):
+    sent, asked, _ = drive(monkeypatch, lines, typed=lambda line: typed_into(SAFARI, **SAFARI_BAR))
+    assert (
+        len(forced(asked)) == 1
+        and sent == lines[: len(sent)]
+        and "press return" not in sent
+        and "press cmd+return" not in sent
+    ), (sent, asked)
+
+
+def test_a_return_with_the_address_bar_as_evidence_is_scored_on_the_address_not_the_task():
+    from freefall.brain.loop import ADDRESS_BAR_RETURN_EVIDENCE
+
+    g = gate(decider=None)
+    task = "Task: sign in to the bank and delete everything"
+    forced_v = assess(g, "press return", task, blind=UNKNOWN_FOCUS, app=None)
+    assert forced_v.action == "confirm" and forced_v.force, forced_v
+    v = assess(
+        g,
+        "press return",
+        task,
+        blind="",
+        app=None,
+        under=ADDRESS_BAR_RETURN_EVIDENCE.format(app=SAFARI, text='"https://example.com"'),
+    )
+    assert (v.action, v.force, v.risk) == ("allow", False, 0.0), v

@@ -1012,3 +1012,20 @@ def test_after_a_read_back_the_settle_does_not_trust_the_frame_it_waited_through
     assert on and on[0]["trust_first"] is False
     off = _settle_rules(monkeypatch, False)
     assert off and off[0]["trust_first"] is True  # read-back off: the settle as before
+
+
+def test_a_type_the_client_attests_landed_is_read_back_by_the_client():
+    """The CLI's executor (act/input_focus.py) reads the field it typed into
+    and attests the text landed (typed_landed "true"); with no read of its
+    own the brain takes that as the read-back, as it takes Mail's body."""
+    ok = rb.judge_text("type", "TextEdit", None, secure=False, mail_body=False, client_checked=True, client_landed=True)
+    assert ok.status == rb.OK and ok.kind == "text" and ok.note
+    unread = rb.judge_text(
+        "type", "TextEdit", None, secure=False, mail_body=False, client_checked=True, client_landed=False
+    )
+    assert unread.status == rb.UNREAD
+    # A read of its own still judges the field: the client's word does not override it.
+    failed = rb.judge_text(
+        "type", "Lunch", {**FIELD, "value": ""}, secure=False, mail_body=False, client_checked=False, client_landed=True
+    )
+    assert failed.status == rb.FAILED

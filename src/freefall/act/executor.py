@@ -13,6 +13,17 @@ from ..commands import ELEMENT_VERBS, Command
 from ..safety.killswitch import KillSwitch
 from ..types import Frame
 from .events import HeldState, OSEvent, plan_events, release_all
+from .input_focus import (
+    SECURE_DETAIL,
+    SECURE_FIELD,
+    TYPE_LAND_POLL_S,
+    TYPE_LAND_WAIT_S,
+    FocusedInput,
+    checks_landing,
+    goes_to_focused_field,
+    read_back,
+    secure_or_unread,
+)
 from .mapping import Mapping
 
 INPUT_VERBS = {"move", "click", "double", "drag", "scroll", "type", "press", "hold", "release", "wait"}
@@ -77,12 +88,27 @@ def take_copied_text(verb: str, observed: Any) -> str | None:
     return copied[:MAX_COPIED_CHARS]
 
 
+@dataclass
+class _Typing:
+    """A type line's verified input, read right before its keys go out."""
+
+    element: FocusedInput
+    before: str | None  # the value before the keys; None: not read (no verdict)
+    bundle: str | None  # typed_bundle
+
+
 class Executor:
-    def __init__(self, backend, clock: SessionClock, killswitch: KillSwitch | None = None, live: bool = False):
+    def __init__(
+        self, backend, clock: SessionClock, killswitch: KillSwitch | None = None, live: bool = False, focus=None
+    ):
         self.backend = backend
         self.clock = clock
         self.killswitch = killswitch or KillSwitch()
         self.live = live
+        # The keyboard focus reader (act/input_focus.py InputFocus) of a live
+        # run on a Mac; None: keys go out unread, as before it.
+        self.focus = focus
+        self.type_land_wait = TYPE_LAND_WAIT_S
         self.user_event_count: Callable[[], int] | None = None
         self.held = HeldState()
         # Where the last posted pointer event went, and where the held mouse
@@ -121,6 +147,17 @@ class Executor:
         except Exception as exc:
             res.error = str(exc)
             return res
+        typing = None
+        if self.live and self.focus is not None and goes_to_focused_field(cmd) and not cmd.args.get("confirmed"):
+            # Keys land in whatever has keyboard focus: never in a password
+            # field, or where it cannot be read, without the user's yes on
+            # this line (the brain asks and sends it again confirmed).
+            refused, typing = self._focus_check(cmd)
+            if refused:
+                res.error = SECURE_FIELD
+                res.refusal_detail = SECURE_DETAIL
+                res.events = []
+                return res
         try:
             await self._post_events(res)
         except BaseException:
@@ -130,7 +167,51 @@ class Executor:
             self.release_all()
         res.posted_t = self.clock.now()
         res.injected = self.live and res.error is None
+        if typing is not None and res.error is None:
+            res.observed = await self._attest(cmd.args.get("text", ""), typing)
         return res
+
+    def _focus_check(self, cmd: Command) -> tuple[bool, _Typing | None]:
+        """Whether `cmd` is refused (a password field, Secure Input, a focus
+        that cannot be read, a browser naming none) and, for a type into a
+        verified text input, what its account is read on."""
+        pid, read = self.focus.read_keys_focus()
+        if secure_or_unread(read, secure_input=self.focus.secure_input_on(), browser=self.focus.is_browser(pid)):
+            return True, None
+        el = read.element
+        if cmd.verb != "type" or el is None or not el.editable:
+            return False, None  # no input verified: typed as before, with no account
+        text = cmd.args.get("text", "")
+        before = el.read_value() if checks_landing(text) else None
+        return False, _Typing(el, before, self.focus.delivered_bundle(el.pid if el.pid is not None else pid))
+
+    async def _attest(self, text: str, typing: _Typing) -> dict[str, str]:
+        """The client's own account of where a type line's keys went
+        (Executor.swift Drive type path): the verified input's report,
+        typed_bundle, and typed_landed from polling the same element's value
+        (landed once any read shows one more occurrence of the whole text;
+        "false" when read back without one; absent when never read back or
+        not read before). Never the text."""
+        observed = typing.element.report()
+        observed["focus_verified"] = "true"
+        if typing.bundle:
+            observed["typed_bundle"] = typing.bundle
+        if typing.before is None:
+            return observed
+        polls = max(1, round(self.type_land_wait / TYPE_LAND_POLL_S))
+        readable = False
+        for i in range(polls):
+            after = typing.element.read_value()
+            if after is not None:
+                readable = True
+                if read_back(text, typing.before, after) == "landed":
+                    observed["typed_landed"] = "true"
+                    return observed
+            if i < polls - 1:
+                await asyncio.sleep(TYPE_LAND_POLL_S)
+        if readable:
+            observed["typed_landed"] = "false"
+        return observed
 
     async def _post_events(self, res: ExecResult) -> None:
         if sys.platform == "win32" and res.command.verb in {"press", "hold"} and not self.killswitch.stopped:

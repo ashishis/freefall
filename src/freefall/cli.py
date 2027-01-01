@@ -1113,7 +1113,12 @@ async def _run_async(args, cfg: Config) -> int:
         return 2
     killswitch = KillSwitch()
     exec_backend = make_input_backend(live)
-    executor = Executor(exec_backend, clock, killswitch, live=live)
+    # Live on a Mac: the keyboard focus is read before a line that puts keys
+    # into it (act/input_focus.py), so a password field refuses the line and a
+    # type line's result says where its keys went.
+    from .act.input_focus import make_input_focus
+
+    executor = Executor(exec_backend, clock, killswitch, live=live, focus=make_input_focus(live))
     call_soon = asyncio.get_running_loop().call_soon_threadsafe
 
     def capture_lost() -> None:

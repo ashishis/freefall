@@ -47,10 +47,19 @@ struct FocusedInput {
     /// The process the input belongs to: the app the keys are delivered to
     /// (`typed_bundle`, Executor.deliveredBundle). nil when unknown.
     var pid: pid_t?
+    /// The input's accessibility identifier (untrusted app text; Safari's
+    /// address bar: WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD), for `focus_id`.
+    var identifier: String = ""
+    /// The app's own chrome: the walk up the input's parents reached the
+    /// window with no AXWebArea on the way (AXSearch.chromeWalk): a
+    /// browser's address bar is, a page's field is not, nil when the walk
+    /// ended before the window. The brain's chrome marker (`focus_chrome`,
+    /// gate.chrome_marked): a page cannot set it.
+    var chrome: Bool?
 
     init(role: String, subrole: String = "", editable: Bool, isSecure: Bool = false, frame: CGRect? = nil,
          name: String = "", readValue: @escaping () -> String? = { nil }, readWebText: (() -> String?)? = nil,
-         inFrontWindow: @escaping () -> Bool = { true }, pid: pid_t? = nil)
+         inFrontWindow: @escaping () -> Bool = { true }, pid: pid_t? = nil, identifier: String = "", chrome: Bool? = nil)
     {
         self.role = role
         self.subrole = subrole
@@ -62,6 +71,8 @@ struct FocusedInput {
         self.readWebText = readWebText
         self.inFrontWindow = inFrontWindow
         self.pid = pid
+        self.identifier = identifier
+        self.chrome = chrome
     }
 
     init(_ node: AXNode) {
@@ -69,6 +80,8 @@ struct FocusedInput {
         subrole = node.subrole
         isSecure = node.isSecure
         pid = node.pid
+        identifier = node.identifier
+        chrome = Self.chrome(of: node)
         // A web area takes typing only when it is Mail's compose body (an
         // empty one has no children, a value that can be set, and sits in a
         // window with the To or Subject field). A settable web area in any
@@ -99,13 +112,30 @@ struct FocusedInput {
         return "\(r.isEmpty ? "element" : r) \"\(shown)\""
     }
 
-    /// For 'observed': role and name, never the value.
+    /// For 'observed': role, names and markers, never the value.
     var report: [String: String] {
         var d = ["focus_role": role, "focus_editable": editable && !isSecure ? "true" : "false"]
         if !subrole.isEmpty { d["focus_subrole"] = subrole }
         if !name.isEmpty { d["focus_name"] = String(name.prefix(80)) }
+        if !identifier.isEmpty { d["focus_id"] = String(identifier.prefix(80)) }
         if isSecure { d["focus_secure"] = "true" }
+        if let chrome { d["focus_chrome"] = chrome ? "true" : "false" }
         return d
+    }
+
+    /// Whether `node` is its app's own chrome, from the roles of its parents
+    /// up to the window (AXSearch.chromeWalk, which the focus reports use):
+    /// true past no AXWebArea, false under one, nil when the walk ended first.
+    static func chrome(of node: AXNode) -> Bool? {
+        var ancestors: [String] = []
+        var n: AXNode? = node.parent
+        while let x = n, ancestors.count < AXSearch.chromeWalkLimit, x.role != "AXApplication" {
+            AXUIElementSetMessagingTimeout(x.element, 0.2)
+            ancestors.append(x.role)
+            if x.role == "AXWindow" || x.role == "AXWebArea" { break }
+            n = x.parent
+        }
+        return AXSearch.chromeWalk(focusRole: node.role, ancestors: ancestors)
     }
 }
 
