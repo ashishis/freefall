@@ -522,6 +522,14 @@ public final class Executor {
     var mailComposeBody: (pid_t) -> Bool = { MailComposeBody.isComposeBody(pid: $0) }
     /// The bundle id of a running process. Replaceable in tests.
     var bundleOfPID: (pid_t) -> String? = { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
+    /// The bundle URL of a running process, for the /System rule of
+    /// `deliveredBundle`. Replaceable in tests.
+    var bundleURLOfPID: (pid_t) -> URL? = { NSRunningApplication(processIdentifier: $0)?.bundleURL }
+    /// The pid of the app Accessibility names as focused system-wide
+    /// (`MailBodyFocus.systemFocusedAppPID`): where HID keys go, which is
+    /// Spotlight's panel while another app stays in front. nil when it
+    /// cannot tell. Replaceable in tests.
+    var focusedAppPID: () -> pid_t? = { MailBodyFocus.systemFocusedAppPID() }
     /// Reads an app's keyboard focus. Replaceable in tests.
     var readFocus: (pid_t) -> FocusRead = { Executor.readAXFocus($0) }
     /// Hit-tests an app at a Quartz global point. Replaceable in tests.
@@ -759,7 +767,10 @@ public final class Executor {
             if case .type(let text) = cmd, Self.typesText(text), !planned.isEmpty {
                 let click = priorClick.flatMap { clock.now() - $0.time <= Self.pendingClickTTL ? $0 : nil }
                 let boundPID = keysTo != nil ? keyPID : nil
-                switch verifyInputFocus(pid: { [unowned self] in boundPID ?? self.frontmostPID() }, click: click) {
+                // Keys bound to a process reach its focus; HID keys reach the
+                // system's keyboard focus, which a panel (Spotlight) can hold
+                // while another app stays in front (`keysFocusPID`).
+                switch verifyInputFocus(pid: { [unowned self] in boundPID ?? self.keysFocusPID() }, click: click) {
                 case .failed(let why):
                     return ExecOutcome(ok: false, error: "\(Self.inputNotFocused): \(why); nothing was typed. Click inside "
                         + "the text field itself (or use type #N), then type again", via: "none", planned: planned, cursor: cursor)
@@ -807,20 +818,36 @@ public final class Executor {
             if let f = typedInto {
                 observed = f.report
                 observed["focus_verified"] = "true"
-                // The app the keys went to: some apps' fields never show their text.
-                let typedBundle = ((keysTo != nil ? keyPID : nil) ?? frontmostPID()).flatMap(bundleOfPID)
-                // Never report success for text the field does not show.
-                if case .type(let text) = cmd, Self.checksLanding(text),
-                   textLanded(text, before: valueBefore, webBefore: webBefore, in: f, bundle: typedBundle,
-                              selected: selectionBefore) == false {
-                    return ExecOutcome(ok: false, error: "\(Self.typedTextNotSeen): the keys were sent but \(f.describe) does "
-                        + "not show the text; check the screen before typing again", via: via, postedAt: t, observed: observed,
-                        planned: planned, cursor: cursor)
+                // The app the keys went to: the process of the input that had
+                // the keyboard (Spotlight's while Finder stays in front), else
+                // the one the keys were bound to or the app in front. Named in
+                // the result (`typed_bundle`, deliveredBundle) for the brain to
+                // bind to this line; some apps' fields never show their text.
+                let typedPID = f.pid ?? (keysTo != nil ? keyPID : nil) ?? frontmostPID()
+                let typedBundle = typedPID.flatMap(bundleOfPID)
+                observed["typed_bundle"] = Self.deliveredBundle(pid: typedPID, front: frontmostPID(), own: ownPID,
+                                                                 bundle: typedBundle, url: typedPID.flatMap(bundleURLOfPID))
+                // Never report success for text the field does not show. The
+                // verdict goes in the result (`typed_landed`: true, false, or
+                // none when the field could not be read back), never the text.
+                if case .type(let text) = cmd, Self.checksLanding(text) {
+                    let landed = textLanded(text, before: valueBefore, webBefore: webBefore, in: f, bundle: typedBundle,
+                                            selected: selectionBefore)
+                    observed["typed_landed"] = landed.map { $0 ? "true" : "false" }
+                    if landed == false {
+                        return ExecOutcome(ok: false, error: "\(Self.typedTextNotSeen): the keys were sent but \(f.describe) does "
+                            + "not show the text; check the screen before typing again", via: via, postedAt: t, observed: observed,
+                            planned: planned, cursor: cursor)
+                    }
                 }
-                if case .type(let text) = cmd, Self.checksLines(text), linesLanded(text, before: valueBefore, in: f, bundle: typedBundle) == false {
-                    return ExecOutcome(ok: false, error: "\(Self.typedTextNotSeen): the keys were sent but \(f.describe) does "
-                        + "not show every line of the text (the line breaks may have landed without it); check the screen "
-                        + "before typing again", via: via, postedAt: t, observed: observed, planned: planned, cursor: cursor)
+                if case .type(let text) = cmd, Self.checksLines(text) {
+                    let landed = linesLanded(text, before: valueBefore, in: f, bundle: typedBundle)
+                    observed["typed_landed"] = landed.map { $0 ? "true" : "false" }
+                    if landed == false {
+                        return ExecOutcome(ok: false, error: "\(Self.typedTextNotSeen): the keys were sent but \(f.describe) does "
+                            + "not show every line of the text (the line breaks may have landed without it); check the screen "
+                            + "before typing again", via: via, postedAt: t, observed: observed, planned: planned, cursor: cursor)
+                    }
                 }
             }
             if case .click(_, _, let button, let count) = cmd, button == .left, count == 1, let p = cursor, let m = mapping {
@@ -1048,6 +1075,9 @@ public final class Executor {
         }
         var observed = base
         observed["pid"] = String(pid)
+        // The keys went to this process by construction; the read-back verdict
+        // follows (`typed_landed`), as a Drive type's result carries them.
+        observed["typed_bundle"] = bundleOfPID(pid)
         if let field {
             var summary = field.summary()
             if field.isSecure { summary.removeValue(forKey: "value") }
@@ -1093,10 +1123,14 @@ public final class Executor {
                                    cursor: cursor)
             }
             observed["detail"] = "the focused field's text did not change after the keys were posted"
+            observed["typed_landed"] = "false"
             return ExecOutcome(ok: false, error: "type_not_delivered", via: "pid-events", postedAt: t,
                                observed: observed, planned: planned, cursor: cursor)
         }
         observed["value"] = after
+        if Self.didAXInsert(expected, before: before, after: after, requireCountIncrease: true) {
+            observed["typed_landed"] = "true"  // the field showed the text itself
+        }
         if clearsOnSend && Self.isClearedAXValue(after) {
             observed["detail"] = "the field held text and cleared after the line break; treated as sent"
         }
@@ -2075,6 +2109,8 @@ public final class Executor {
     /// Testable seam for `axType`: wraps the AX attributes of one focused text field.
     struct AXTextField {
         var isSecure: Bool
+        /// The process the field belongs to (`typed_bundle`); nil when unknown.
+        var pid: pid_t?
         var readValue: () -> String?
         var isSettable: (String) -> Bool
         var set: (String, String) -> Bool
@@ -2086,6 +2122,7 @@ public final class Executor {
 
         init(_ node: AXNode, app: AXNode? = nil) {
             isSecure = node.isSecure
+            pid = node.pid
             readValue = { node.value }
             isSettable = { node.isSettable($0) }
             set = { node.set($0, $1 as CFString) }
@@ -2236,13 +2273,18 @@ public final class Executor {
     func axType(_ text: String, field: AXTextField, planned: [OSEvent]) -> ExecOutcome? {
         guard !text.isEmpty else { return nil }
         let t = clock.now()
+        // The field's own process is where the text went (`typed_bundle`);
+        // a verified insert is its read-back (`typed_landed`).
+        let delivered = field.pid.flatMap(bundleOfPID)
         // Secure fields are never read back: try to write and trust success.
         if field.isSecure {
+            var obs = field.summary()
+            obs["typed_bundle"] = delivered
             if field.isSettable(kAXSelectedTextAttribute), field.set(kAXSelectedTextAttribute, text) {
-                return ExecOutcome(ok: true, via: "ax-insert", postedAt: t, observed: field.summary(), planned: planned)
+                return ExecOutcome(ok: true, via: "ax-insert", postedAt: t, observed: obs, planned: planned)
             }
             if field.isSettable(kAXValueAttribute), field.set(kAXValueAttribute, text) {
-                return ExecOutcome(ok: true, via: "ax-value", postedAt: t, observed: field.summary(), planned: planned)
+                return ExecOutcome(ok: true, via: "ax-value", postedAt: t, observed: obs, planned: planned)
             }
             return nil
         }
@@ -2252,6 +2294,8 @@ public final class Executor {
             if let after = waitForAXInsert(text, before: before, field: field, requireCountIncrease: false) {
                 var obs = field.summary()
                 obs["value"] = after
+                obs["typed_bundle"] = delivered
+                obs["typed_landed"] = "true"
                 return ExecOutcome(ok: true, via: "ax-insert", postedAt: t, observed: obs, planned: planned)
             }
         }
@@ -2263,6 +2307,8 @@ public final class Executor {
             if let after = waitForAXInsert(text, before: before, field: field, requireCountIncrease: true) {
                 var obs = field.summary()
                 obs["value"] = after
+                obs["typed_bundle"] = delivered
+                obs["typed_landed"] = "true"
                 return ExecOutcome(ok: true, via: "ax-value", postedAt: clock.now(), observed: obs, planned: planned)
             }
         }

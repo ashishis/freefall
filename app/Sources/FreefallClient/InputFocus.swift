@@ -44,10 +44,13 @@ struct FocusedInput {
     /// focused window (`AXSearch.inWindowBehind`): the app names it focused
     /// after AX focus, but keys go to the window in front. True when unknown.
     var inFrontWindow: () -> Bool
+    /// The process the input belongs to: the app the keys are delivered to
+    /// (`typed_bundle`, Executor.deliveredBundle). nil when unknown.
+    var pid: pid_t?
 
     init(role: String, subrole: String = "", editable: Bool, isSecure: Bool = false, frame: CGRect? = nil,
          name: String = "", readValue: @escaping () -> String? = { nil }, readWebText: (() -> String?)? = nil,
-         inFrontWindow: @escaping () -> Bool = { true })
+         inFrontWindow: @escaping () -> Bool = { true }, pid: pid_t? = nil)
     {
         self.role = role
         self.subrole = subrole
@@ -58,12 +61,14 @@ struct FocusedInput {
         self.readValue = readValue
         self.readWebText = readWebText
         self.inFrontWindow = inFrontWindow
+        self.pid = pid
     }
 
     init(_ node: AXNode) {
         role = node.role
         subrole = node.subrole
         isSecure = node.isSecure
+        pid = node.pid
         // A web area takes typing only when it is Mail's compose body (an
         // empty one has no children, a value that can be set, and sits in a
         // window with the To or Subject field). A settable web area in any
@@ -141,6 +146,34 @@ extension Executor {
     static let focusPointSlack: CGFloat = 24
     /// A click older than this (seconds) does not say where text should go.
     static let pendingClickTTL: Double = 15
+
+    /// The process whose focused element HID keys reach, for the focus check
+    /// before a Drive `type`: the app Accessibility names as focused
+    /// system-wide (`focusedAppPID`; a panel such as Spotlight takes the
+    /// keyboard while another app stays in front, and NSWorkspace keeps
+    /// naming that app), never Freefall itself; else the app in front. With
+    /// no Accessibility the read in either fails closed (unverifiable).
+    func keysFocusPID() -> pid_t? {
+        if let pid = focusedAppPID(), pid > 0, pid != ownPID { return pid }
+        return frontmostPID()
+    }
+
+    /// The bundle id a type line's result names for the app its keys went
+    /// to (`typed_bundle`): the process of the input that had the keyboard.
+    /// The app in front's bundle as it is (keys_bundle names it anyway);
+    /// another process's (a panel with the keyboard: Spotlight over Finder)
+    /// only for a bundle under /System, not the data volume mounted at
+    /// /System/Volumes, which SIP keeps for Apple's own: an app could name
+    /// itself com.apple.Spotlight, but could not live there (the rule of
+    /// client.state focus_app_bundle, ClientSession.panelBundle). Never
+    /// Freefall itself; nil when the process, its bundle or its path is
+    /// unknown, or the bundle is empty or over 255 characters.
+    static func deliveredBundle(pid: pid_t?, front: pid_t?, own: pid_t, bundle: String?, url: URL?) -> String? {
+        guard let pid, pid > 0, pid != own, let bundle, !bundle.isEmpty, bundle.count <= 255 else { return nil }
+        if pid == front { return bundle }
+        guard let url, ClientSession.systemBundlePath(url.standardizedFileURL.path) else { return nil }
+        return bundle
+    }
 
     /// The focused element of an app, through Accessibility.
     static func readAXFocus(_ pid: pid_t) -> FocusRead {

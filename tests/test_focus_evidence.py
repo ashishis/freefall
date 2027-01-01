@@ -12,11 +12,13 @@ vouch for are scored on their evidence instead:
     focus. Every other Space chord, a key held by an earlier line included,
     still counts as a press of the focus.
 (c) A plain Return or Space right after the agent's own typing into the app
-    search it opened with Cmd+Space, while the brain can see that search
-    is open: the typed query is the target. The Mac client shows it open by
-    naming Spotlight as the app that has the keyboard while another app
-    stays in front (client.state focus_app_bundle); a search field with
-    focus, or the launcher itself in front, count as before.
+    search it opened with Cmd+Space, when the client's own account of that
+    typing says the keys went into a search field of Spotlight and the field
+    showed the query back (the type's result: typed_bundle, the verified
+    input's focus_role, focus_subrole and focus_name, typed_landed): the
+    typed query is the target. No focus read after the fact counts for this
+    class, however fresh: a read shows where the keyboard is when it runs,
+    not where the typing went (verify 3d).
 
 What does not change: a password field the client reports still forces,
 an unreadable focus outside the three classes still forces, and the
@@ -30,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -40,6 +43,7 @@ from test_server import client, send
 from freefall.commands import parse_line
 from freefall.decide.fake import FakeDecider
 from freefall.safety.gate import UNKNOWN_FOCUS, SafetyGate, is_focus_key, lands_blind, presses_focus, space_hotkey
+from freefall.server.dispatch import SessionBrain
 
 SAFARI = "com.apple.Safari"
 FINDER = "com.apple.finder"
@@ -184,15 +188,18 @@ def stamped(r, cmd_id):
     return (name, bundle, fields)
 
 
-def drive(monkeypatch, lines, after=None, refuse=None, first=("Safari", SAFARI), task=TASK, settle=0.05):
+def drive(monkeypatch, lines, after=None, refuse=None, first=("Safari", SAFARI), task=TASK, settle=0.05, typed=None):
     """A Drive session on a Mac client whose focus reads fail: the planner
     writes `lines`, every line is acked ok (or refused with the error
     `refuse[line]`), and after each ack the client reports `after(line)`
     (an (app name, bundle id) pair, with any other client.state fields as
     a third item; None keeps the first report; False sends no report) with
     no focus; a focus_app_after of READ_NOW in those fields is the acked
-    line's cmd_id (`stamped`). Returns (lines sent, confirm requests,
-    safety.finished events).
+    line's cmd_id (`stamped`). A type line's ack carries `typed(line)` as
+    its observed fields (the client's own account of where the keys went,
+    `typed_into`); None, as for a client that could not verify the input,
+    carries none. Returns (lines sent, confirm requests, safety.finished
+    events).
     Unattended: a confirm request the client may auto-approve is answered
     yes; a forced one (auto_confirm_allowed False) nobody can answer, so it
     is answered no and ends the run."""
@@ -233,6 +240,8 @@ def drive(monkeypatch, lines, after=None, refuse=None, first=("Safari", SAFARI),
                         error = (refuse or {}).get(c["line"])
                         refused = error is not None
                         result = dict(cmd_id=c["cmd_id"], at=1, ok=error is None, error=error or "")
+                        if typed and c["line"].startswith("type ") and (obs := typed(c["line"])) is not None:
+                            result["observed"] = obs
                         await send(ws, "computer.command.results", results=[result])
                         await asyncio.sleep(settle)  # after the brain noted the line that moved focus
                         r = after(c["line"]) if after else None
@@ -331,15 +340,52 @@ SEARCH = ["press cmd+space", 'type "Chrome"', "press return"]
 # APP_SEARCH_BUNDLES). The client keeps the bundle it last read and every
 # report carries it until a read replaces it (its reads run on their own
 # tick, and only with Accessibility trusted), so beside the bundle it names
-# the last command it had finished when that read began (focus_app_after):
-# the brain takes the bundle only from a read after the query was typed,
-# never one carried over from before the shortcut (verify 3c).
+# the last command it had finished when that read began (focus_app_after).
+# Those reads show where the keyboard is when each read runs, which is not
+# where the typing went (verify 3d: a type that landed in Finder, then
+# Spotlight reopening on its own before the next read). So the Return is
+# scored on the type's own result instead (`typed_into`): the input the
+# client verified had the keyboard right before the keys went out, in
+# which app, and whether that field then showed the text (textLanded). The
+# reports keep their part for the send check (_sends) only.
 SPOTLIGHT_BUNDLE = "com.apple.Spotlight"
 FINDER_FRONT = ("Finder", FINDER)
 SPOTLIGHT_KEYS = ("Finder", FINDER, {"focus_app_bundle": SPOTLIGHT_BUNDLE, "focus_app_after": READ_NOW})
 # The bundle as the client had read it before any line ran (no marker), and
 # kept in its cache since.
 SPOTLIGHT_CACHED = ("Finder", FINDER, {"focus_app_bundle": SPOTLIGHT_BUNDLE})
+# Spotlight's search field as the client's focus check names it: a text
+# field with the search subrole (which the element tables report as role
+# AXSearchField), its placeholder as its name. Untrusted app text, as ever.
+SPOTLIGHT_FIELD = {"focus_role": "AXTextField", "focus_subrole": "AXSearchField", "focus_name": "Spotlight Search"}
+
+
+def typed_into(bundle, landed="true", **field):
+    """The observed fields of a type line's result (computer.command.results,
+    Executor.swift's Drive type path): the input the client verified had the
+    keyboard right before the keys went out (focus_verified, its role,
+    subrole and name; Spotlight's field unless `field` names another), the
+    bundle id of the app that input belongs to (typed_bundle: the app in
+    front's, or for a panel with the keyboard only a bundle under /System,
+    as client.state focus_app_bundle) and whether that field's value then
+    showed the typed text (typed_landed "true"; "false" when read and it
+    did not; left out, `landed=None`, when it could not be read back)."""
+    out = {"via": "hid-events", "focus_verified": "true", "focus_editable": "true", **(field or SPOTLIGHT_FIELD)}
+    if bundle is not None:
+        out["typed_bundle"] = bundle
+    if landed is not None:
+        out["typed_landed"] = landed
+    return out
+
+
+SPOTLIGHT_TYPED = typed_into(SPOTLIGHT_BUNDLE)
+# The keys went into Finder's rename field (a plain text field, named by
+# its label): the client's account of a type that did not reach Spotlight.
+FINDER_TYPED = typed_into(FINDER, focus_role="AXTextField", focus_name="Name")
+
+
+def spotlight_typed(line):
+    return SPOTLIGHT_TYPED
 
 
 def spotlight_after(line):
@@ -349,10 +395,138 @@ def spotlight_after(line):
 
 
 def test_return_after_the_agents_own_query_in_spotlight_is_scored_on_the_query(monkeypatch):
-    sent, asked, finished = drive(monkeypatch, SEARCH, first=FINDER_FRONT, after=spotlight_after)
+    """The real shape: Finder in front throughout, Spotlight with the keyboard
+    in the client's reads, and the type's own account of the keys going into
+    Spotlight's search field, which then showed the query."""
+    sent, asked, finished = drive(monkeypatch, SEARCH, first=FINDER_FRONT, after=spotlight_after, typed=spotlight_typed)
     assert sent == SEARCH and asked == [], asked
     ret = [f for f in finished if f["outcome"] == "allow" and "cmd+space" in f["reason"]]
     assert ret and '"Chrome"' in ret[0]["reason"], finished
+
+
+def test_the_types_own_account_is_the_evidence_whatever_the_reads_after_it_say(monkeypatch):
+    # No report ever names Spotlight with the keyboard (a client whose
+    # periodic reads did not come): the type's result alone shows where the
+    # query went, and the Return is scored on it.
+    sent, asked, finished = drive(monkeypatch, SEARCH, first=FINDER_FRONT, typed=spotlight_typed)
+    assert sent == SEARCH and asked == [], asked
+    assert [f for f in finished if f["outcome"] == "allow" and "cmd+space" in f["reason"]], finished
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        {"focus_role": "AXTextField", "focus_subrole": "AXSearchField"},
+        {"focus_role": "AXSearchField"},
+        {"focus_role": "AXTextField", "focus_name": "Spotlight Search"},
+    ],
+    ids=["the search subrole", "the reported search role", "a field named Search"],
+)
+def test_either_search_marker_of_the_receiving_field_counts(monkeypatch, field):
+    # The marker the gate already uses (a text field with the search subrole,
+    # reported as role AXSearchField) or the field's own name: a search field
+    # of Spotlight either way.
+    account = typed_into(SPOTLIGHT_BUNDLE, **field)
+    sent, asked, _ = drive(monkeypatch, SEARCH, first=FINDER_FRONT, typed=lambda line: account)
+    assert sent == SEARCH and asked == [], asked
+
+
+def test_spotlight_with_the_keyboard_in_every_later_read_is_no_evidence_without_the_types_account(monkeypatch):
+    # The client names Spotlight with the keyboard after every line, in
+    # reads it began after each one (round 4's evidence), but its type
+    # result says nothing about where the keys went (no verified input:
+    # an older client, or a read that failed). A read after the fact shows
+    # where the keyboard is when it runs, never where the typing went.
+    sent, asked, finished = drive(monkeypatch, SEARCH, first=FINDER_FRONT, after=spotlight_after)
+    assert sent == SEARCH[:2] and len(forced(asked)) == 1, (sent, asked)
+    assert UNKNOWN_FOCUS in asked[0]["summary"]
+    assert not [f for f in finished if f["outcome"] == "allow" and "cmd+space" in f["reason"]], finished
+
+
+def test_a_query_delivered_to_finder_while_spotlight_reopens_on_its_own_forces_the_return(monkeypatch):
+    # Verify 3d's reproduction: Spotlight was open, the shortcut closed it
+    # (the report after it names Finder alone), the query went into a
+    # Finder field (the type's own account), and Spotlight reopened on its
+    # own before the client's next read, which honestly names it, marked
+    # with the type's id. The Return would press Finder's field.
+    sent, asked, finished = drive(
+        monkeypatch,
+        SEARCH,
+        first=SPOTLIGHT_KEYS,
+        after=lambda line: FINDER_FRONT if "cmd+space" in line else SPOTLIGHT_KEYS,
+        typed=lambda line: FINDER_TYPED,
+    )
+    assert sent == SEARCH[:2] and len(forced(asked)) == 1, (sent, asked)
+    assert not [f for f in finished if f["outcome"] == "allow" and "cmd+space" in f["reason"]], finished
+
+
+@pytest.mark.parametrize(
+    "landed", ["false", None], ids=["the field does not show the query", "the field could not be read back"]
+)
+def test_a_query_spotlight_took_but_did_not_show_back_gives_no_evidence(monkeypatch, landed):
+    # The keys went to Spotlight's field, but its value did not show the
+    # query (the client fails such a line; modelled here as acked), or could
+    # not be read at all: no read-back, no evidence. Fail closed.
+    account = typed_into(SPOTLIGHT_BUNDLE, landed=landed)
+    sent, asked, _ = drive(monkeypatch, SEARCH, first=FINDER_FRONT, after=spotlight_after, typed=lambda line: account)
+    assert sent == SEARCH[:2] and len(forced(asked)) == 1, (sent, asked)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        {"focus_role": "AXTextField", "focus_name": "Name"},
+        {"focus_role": "AXTextArea", "focus_name": "Search notes"},
+        {"focus_role": "AXTextField", "focus_subrole": "AXSearchField", "focus_editable": "false"},
+        {"focus_role": "AXTextField", "focus_subrole": "AXSearchField", "focus_secure": "true"},
+    ],
+    ids=["a plain text field", "a text area named Search", "not editable", "a secure field"],
+)
+def test_a_query_delivered_to_a_field_that_is_no_search_field_gives_no_evidence(monkeypatch, field):
+    account = typed_into(SPOTLIGHT_BUNDLE, **field)
+    sent, asked, _ = drive(monkeypatch, SEARCH, first=FINDER_FRONT, after=spotlight_after, typed=lambda line: account)
+    assert sent == SEARCH[:2] and len(forced(asked)) == 1, (sent, asked)
+
+
+@pytest.mark.parametrize(
+    "bundle",
+    ["com.apple.CharacterPaletteIM", "com.example.Spotlight", "Spotlight", "com.apple.Spotlight.helper", None],
+    ids=["the emoji picker", "another vendor's Spotlight", "a name, not a bundle id", "a longer id", "no app named"],
+)
+def test_a_query_delivered_to_another_app_is_no_app_search(monkeypatch, bundle):
+    # A search field elsewhere (the emoji picker's, another launcher's), or
+    # one whose app the client could not name (a panel outside /System).
+    account = typed_into(bundle)
+    sent, asked, _ = drive(monkeypatch, SEARCH, first=FINDER_FRONT, after=spotlight_after, typed=lambda line: account)
+    assert sent == SEARCH[:2] and len(forced(asked)) == 1, (sent, asked)
+
+
+def panel_read(after, serial, sent, since):
+    """SessionBrain.focus_app_bundle over a session's bookkeeping: the brain
+    has allocated `serial` to the line it is checking (s.serial moves when a
+    line's check starts, before it is sent) and last sent `sent`; the
+    client's report names Spotlight with the keyboard, read after command
+    `after`."""
+    s = SimpleNamespace(
+        state={"focus_app_bundle": SPOTLIGHT_BUNDLE, "focus_app_after": after}, serial=serial, sent_cmd_id=sent
+    )
+    brain = SimpleNamespace(executor=SimpleNamespace(s=s))
+    brain.ran_serial = lambda: SessionBrain.ran_serial(brain)
+    return SessionBrain.focus_app_bundle(brain, since=since)
+
+
+def test_a_panel_read_marked_with_the_line_being_checked_is_rejected():
+    # Verify 3d: the Return's id is allocated when its check starts, before
+    # it is sent; a report marking its read with that id describes nothing
+    # that has happened. Only a line this session sent and saw finish counts:
+    # at check time, strictly before the line being checked.
+    assert panel_read("c_000000000003", serial=3, sent="c_000000000002", since=1) is None
+    assert panel_read("c_000000000002", serial=3, sent="c_000000000002", since=1) == SPOTLIGHT_BUNDLE
+    assert panel_read("c_000000000001", serial=3, sent="c_000000000002", since=2) is None  # before `since`
+    assert panel_read("c_000000000099", serial=3, sent="c_000000000002", since=1) is None  # never sent
+    assert panel_read(None, serial=3, sent="c_000000000002", since=1) is None  # no marker
+    # After the line ran (its result in hand), a read after it is the newest.
+    assert panel_read("c_000000000003", serial=3, sent="c_000000000003", since=1) == SPOTLIGHT_BUNDLE
 
 
 def test_a_return_in_an_app_search_the_client_never_shows_open_still_forces(monkeypatch):
@@ -441,13 +615,13 @@ def test_another_app_with_the_keyboard_is_no_app_search(monkeypatch, bundle):
 
 def test_space_after_the_agents_own_query_in_spotlight_is_scored_the_same(monkeypatch):
     lines = ["press cmd+space", 'type "Google"', "press space"]
-    sent, asked, _ = drive(monkeypatch, lines, first=FINDER_FRONT, after=spotlight_after)
+    sent, asked, _ = drive(monkeypatch, lines, first=FINDER_FRONT, after=spotlight_after, typed=spotlight_typed)
     assert sent == lines and asked == [], asked
 
 
 def test_a_return_chord_after_the_query_still_forces(monkeypatch):
     lines = ["press cmd+space", 'type "Chrome"', "press cmd+return"]
-    sent, asked, _ = drive(monkeypatch, lines, first=FINDER_FRONT, after=spotlight_after)
+    sent, asked, _ = drive(monkeypatch, lines, first=FINDER_FRONT, after=spotlight_after, typed=spotlight_typed)
     assert sent == lines[:2] and len(forced(asked)) == 1, asked
 
 
@@ -459,7 +633,7 @@ def test_a_return_in_the_app_search_with_no_query_typed_still_forces(monkeypatch
 
 def test_a_line_between_the_query_and_the_return_breaks_the_sequence(monkeypatch):
     lines = ["press cmd+space", 'type "Chrome"', "press down", "press return"]
-    sent, asked, _ = drive(monkeypatch, lines, first=FINDER_FRONT, after=spotlight_after)
+    sent, asked, _ = drive(monkeypatch, lines, first=FINDER_FRONT, after=spotlight_after, typed=spotlight_typed)
     assert sent == lines[:3] and len(forced(asked)) == 1, asked
 
 
@@ -467,6 +641,6 @@ def test_a_query_with_a_line_break_gives_no_evidence_for_the_return_after_it(mon
     # The typed Return already opened what the query found: the next Return
     # presses whatever has focus in the app that opened.
     lines = ["press cmd+space", 'type "Chrome\\n"', "press return"]
-    sent, asked, _ = drive(monkeypatch, lines, first=FINDER_FRONT, after=spotlight_after)
+    sent, asked, _ = drive(monkeypatch, lines, first=FINDER_FRONT, after=spotlight_after, typed=spotlight_typed)
     assert "press return" not in sent, sent
     assert forced(asked), asked

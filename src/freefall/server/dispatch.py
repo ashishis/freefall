@@ -1541,28 +1541,23 @@ class SessionBrain(Brain):
         report republishes it until a read replaces it (its reads run on
         their own tick, and only with Accessibility trusted), so a report
         that arrives after a shortcut can carry a read from before it, which
-        the report's arrival time cannot show (verify 3c). None when absent
-        (the app in front has the keys), malformed, without the marker, read
-        before `since`, or marked with a line this session never sent."""
+        the report's arrival time cannot show (verify 3c). The marker must
+        name a line this session sent and saw finish (`ran_serial`): a
+        line's id is allocated when its check starts, before it is sent, so
+        at check time that is strictly before the line being checked, and a
+        marker naming the line itself describes nothing that has happened
+        (verify 3d). None when absent (the app in front has the keys),
+        malformed, without the marker, read before `since`, or marked with
+        a line not sent and finished. For the send check (_sends,
+        _note_typed) only: the Return after the agent's own query is scored
+        on the type's own account (Brain._typed_into_app_search)."""
         s = self.executor.s
         bundle = s.state.get("focus_app_bundle")
         if not isinstance(bundle, str) or not 0 < len(bundle) <= 255:
             return None
         after = _cmd_serial(s.state.get("focus_app_after"))
-        if not after or after < since or after > s.serial:
+        if not after or after < since or after > self.ran_serial():
             return None
-        return bundle
-
-    async def focus_app_bundle_after(self, since: int):
-        """`focus_app_bundle(since)`, waited for up to FOCUS_REPORT_LAG_S: the
-        client reads the panel on its own tick once the line finished, and a
-        Return planned right after the query may come before that read's
-        report. None when none comes in time (the line then asks as before)."""
-        deadline = time.monotonic() + FOCUS_REPORT_LAG_S
-        while (bundle := self.focus_app_bundle(since)) is None:
-            if time.monotonic() >= deadline or self._stopping():
-                return None
-            await asyncio.sleep(0.05)
         return bundle
 
     def ran_serial(self) -> int:
