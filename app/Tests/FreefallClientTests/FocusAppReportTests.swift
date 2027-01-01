@@ -62,7 +62,7 @@ private final class FinderLikeApp: NSRunningApplication, @unchecked Sendable {
         // the bundle id alone is no proof, and neither is a path that only
         // starts there (the data volume is mounted at /System/Volumes).
         #expect(Self.panel(focused: 300, url: URL(fileURLWithPath: "/Applications/Spotlight.app")) == nil)
-        #expect(Self.panel(focused: 300, url: URL(fileURLWithPath: "/Users/me/System/Spotlight.app")) == nil)
+        #expect(Self.panel(focused: 300, url: URL(fileURLWithPath: "/Volumes/Fixture/System/Spotlight.app")) == nil)
         #expect(Self.panel(focused: 300, url: URL(fileURLWithPath: "/System/Volumes/Data/Applications/Spotlight.app")) == nil)
         #expect(Self.panel(focused: 300, url: URL(fileURLWithPath: "/System/../Applications/Spotlight.app")) == nil,
                 "the standardized path decides")
