@@ -112,9 +112,10 @@ pub struct CommandResult {
     /// action that delivered them: `typed_bundle` (the app of the input that
     /// had the keyboard: the app in front's, or for a panel only a bundle
     /// under /System) and `typed_landed` ("true" when that field then showed
-    /// the text, "false" when read and it did not, absent when unreadable),
-    /// beside the verified input's `focus_role`, `focus_subrole` and
-    /// `focus_name`. The verdict travels, never the text.
+    /// one more occurrence of the text than before the keys, "false" when
+    /// read back without one, which a passing line can carry too, absent
+    /// when unreadable), beside the verified input's `focus_role`,
+    /// `focus_subrole` and `focus_name`. The verdict travels, never the text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed: Option<Map<String, Value>>,
 }

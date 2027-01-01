@@ -893,8 +893,10 @@ class Delivery:
     password field), the bundle id of that input's app (`typed_bundle`: the
     app in front's, or for a panel with the keyboard only a bundle under
     /System, as client.state focus_app_bundle; None when the client could
-    not name it) and whether that field's value then showed the typed text
-    (`typed_landed`: True, False, or None when it could not be read back).
+    not name it) and whether that field's value then showed one more
+    occurrence of the typed text than before the keys (`typed_landed`: True;
+    False when read back without one, which a line that passed can carry
+    too; None when it could not be read back).
     The name is untrusted app text, capped; the text itself never comes."""
 
     bundle: str | None
@@ -5318,9 +5320,11 @@ class Brain:
         single-line search field (is_search_field: the search role or
         subrole the gate knows, or a name such as "Spotlight Search") of the
         app search's own bundle (APP_SEARCH_BUNDLES, as the client names it
-        under the /System rule), and that field then showed the typed text.
-        Anything less is no: no account, another app or none named, a plain
-        field, no read-back or one that did not show the text."""
+        under the /System rule), and that field then showed one more
+        occurrence of the typed text than before the keys. Anything less is
+        no: no account, another app or none named, a plain field, no
+        read-back or one without a new occurrence (the text there already,
+        or typed over a selection that held it: verify 3e)."""
         if typed is None or typed.landed is not True or not self._app_search_panel(typed.bundle):
             return False
         role = str(typed.element.get("role") or "")

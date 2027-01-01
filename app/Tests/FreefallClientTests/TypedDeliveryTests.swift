@@ -182,4 +182,125 @@ import Testing
         let unnamed = ex.axType("hello", field: orphan, planned: [])
         #expect(unnamed?.ok == true && unnamed?.observed["typed_bundle"] == nil && unnamed?.observed["typed_landed"] == "true")
     }
+
+    // MARK: The read-back verdict means a new occurrence landed (verify 3e)
+
+    /// Verify 3e's reproduction. The field already held the query, and its
+    /// value changed only by unrelated text: the read-back establishes
+    /// nothing about the typed text, so the verdict is not true. The line
+    /// passes as it did (the field shows the text); the Return after it
+    /// forces, as after any read-back that is not true.
+    @Test func textAlreadyInTheFieldThatChangedOnlyElsewhereIsNotLanded() {
+        let (ex, poster) = executor(focus: { _ in .element(Self.field(before: "Chrome", after: "ChromeX")) })
+        ex.typeLandWait = 0.06
+        let out = ex.execute(.type(text: "Chrome"), mapping: Self.m)
+        #expect(typed(poster) && out.ok, "\(out.error ?? "")")
+        #expect(out.observed["typed_landed"] == "false" && out.observed["typed_bundle"] == Self.spotlightBundle, "\(out.observed)")
+    }
+
+    /// The query typed where the field already showed it: true once the
+    /// value holds one more occurrence than it did before the keys.
+    @Test func oneMoreOccurrenceThanBeforeTheKeysIsLanded() {
+        let (ex, _) = executor(focus: { _ in .element(Self.field(before: "Chrome", after: "ChromeChrome")) })
+        let out = ex.execute(.type(text: "Chrome"), mapping: Self.m)
+        #expect(out.ok && out.observed["typed_landed"] == "true", "\(out.error ?? "") \(out.observed)")
+        // Keys arrive one by one: a read midway shows the text once, as
+        // before the keys; the landing is in a later read within the window.
+        var reads = 0
+        var slow = Self.field()
+        slow.readValue = { reads += 1; return ["Chrome", "ChromeC", "ChromeChr", "ChromeChrome"][min(reads - 1, 3)] }
+        let (late, _) = executor(focus: { _ in .element(slow) })
+        #expect(late.execute(.type(text: "Chrome"), mapping: Self.m).observed["typed_landed"] == "true")
+    }
+
+    /// An unchanged field: read back, and no new occurrence. The verdict is
+    /// false and the line fails as before (typed_text_not_seen).
+    @Test func anUnchangedFieldIsNotLanded() {
+        let (ex, _) = executor(focus: { _ in .element(Self.field(before: "Chrome", after: "Chrome")) })
+        ex.typeLandWait = 0.06
+        let out = ex.execute(.type(text: "Chrome"), mapping: Self.m)
+        #expect(!out.ok && out.error?.hasPrefix(Executor.typedTextNotSeen) == true)
+        #expect(out.observed["typed_landed"] == "false" && out.observed["typed_bundle"] == Self.spotlightBundle, "\(out.observed)")
+    }
+
+    /// Typing over a selection that held the text: Cmd+L selected the whole
+    /// address and the URL typed is inside it; or Cmd+A, then the field's
+    /// own text again. The line passes as before (the field shows the
+    /// text), but the read-back shows no new occurrence: the verdict is
+    /// false, never true, whatever the selection held.
+    @Test func aReplacedSelectionPassesTheLineWithoutTheVerdict() {
+        let bar = Self.field(pid: Self.finder, before: "https://www.youtube.com/", after: "youtube.com", subrole: "",
+                             name: "Address and search bar")
+        let (ex, _) = executor(keyboard: Self.finder, focus: { _ in .element(bar) })
+        ex.typeLandWait = 0.06
+        let out = ex.execute(.type(text: "youtube.com"), mapping: Self.m)
+        #expect(out.ok && out.observed["typed_landed"] == "false", "\(out.error ?? "") \(out.observed)")
+
+        var retyped = Self.field(before: "Chrome", after: "Chrome")
+        retyped.readSelectedText = { "Chrome" }
+        let (again, _) = executor(focus: { _ in .element(retyped) })
+        again.typeLandWait = 0.06
+        let same = again.execute(.type(text: "Chrome"), mapping: Self.m)
+        #expect(same.ok && same.observed["typed_landed"] == "false", "\(same.error ?? "") \(same.observed)")
+    }
+
+    /// The Background fallback already holds the standard (the model for the
+    /// other paths): the query already in the field, changed only elsewhere,
+    /// is not delivered; one more occurrence is.
+    @Test func aBackgroundTypeOverTextAlreadyThereIsNotLanded() {
+        final class ElsewherePoster: EventPoster {
+            var value = "Chrome"
+            func post(_ e: OSEvent, to target: PostTarget) throws { if e.kind == .unicode { value = "ChromeX" } }
+        }
+        let elsewhere = ElsewherePoster()
+        let ex = Executor(mode: .background, poster: elsewhere)
+        ex.axTypeSettleTimeout = 0.03
+        ex.axTypeSleep = { _ in }
+        ex.bundleOfPID = { $0 == 42 ? "com.apple.Notes" : nil }
+        let field = Executor.AXTextField(readValue: { elsewhere.value }, isSettable: { _ in false }, set: { _, _ in false })
+        let out = ex.backgroundTypeFallback("Chrome", planned: [OSEvent(.unicode, text: "Chrome")], pid: 42, field: field)
+        #expect(!out.ok && out.observed["typed_landed"] == "false", "\(out.observed)")
+
+        final class AppendingPoster: EventPoster {
+            var value = "Chrome"
+            func post(_ e: OSEvent, to target: PostTarget) throws { if e.kind == .unicode, let t = e.text { value += t } }
+        }
+        let appending = AppendingPoster()
+        let landing = Executor(mode: .background, poster: appending)
+        landing.axTypeSettleTimeout = 0.03
+        landing.axTypeSleep = { _ in }
+        let twice = Executor.AXTextField(readValue: { appending.value }, isSettable: { _ in false }, set: { _, _ in false })
+        let landed = landing.backgroundTypeFallback("Chrome", planned: [OSEvent(.unicode, text: "Chrome")], pid: 42, field: twice)
+        #expect(landed.ok && landed.observed["typed_landed"] == "true", "\(landed.observed)")
+    }
+
+    /// The AX insert, on its selected-text write: the same standard. A write
+    /// that took but shows no new occurrence (it replaced a selection that
+    /// held the text) is not landed, and is never written again as an append.
+    @Test func anAXInsertOverTextAlreadyThereIsNotLanded() {
+        let ex = Executor(mode: .background, poster: RecordingPoster())
+        ex.axTypeSettleTimeout = 0.03
+        ex.axTypeSleep = { _ in }
+        ex.bundleOfPID = { $0 == 42 ? "com.apple.Notes" : nil }
+        var value = "Chrome"
+        var writes: [String] = []
+        var field = Executor.AXTextField(readValue: { value }, isSettable: { _ in true },
+                                         set: { attr, _ in writes.append(attr); value = "ChromeX"; return true })
+        field.pid = 42
+        let out = ex.axType("Chrome", field: field, planned: [])
+        #expect(out?.ok == true && out?.observed["typed_landed"] == "false", "\(String(describing: out?.observed))")
+        #expect(writes == [kAXSelectedTextAttribute], "never appended over it: \(writes)")
+        #expect(out?.observed["typed_bundle"] == "com.apple.Notes")
+
+        value = "Chrome"
+        var landing = Executor.AXTextField(readValue: { value }, isSettable: { $0 == kAXSelectedTextAttribute },
+                                           set: { _, t in value += t; return true })
+        landing.pid = 42
+        #expect(ex.axType("Chrome", field: landing, planned: [])?.observed["typed_landed"] == "true")
+
+        // A write that claims success and changes nothing: no verdict of true
+        // (the whole-value write is tried, as before; not settable here).
+        let stuck = Executor.AXTextField(readValue: { "Chrome" }, isSettable: { $0 == kAXSelectedTextAttribute }, set: { _, _ in true })
+        #expect(ex.axType("Chrome", field: stuck, planned: []) == nil)
+    }
 }

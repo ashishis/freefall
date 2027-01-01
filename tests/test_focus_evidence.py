@@ -368,8 +368,10 @@ def typed_into(bundle, landed="true", **field):
     bundle id of the app that input belongs to (typed_bundle: the app in
     front's, or for a panel with the keyboard only a bundle under /System,
     as client.state focus_app_bundle) and whether that field's value then
-    showed the typed text (typed_landed "true"; "false" when read and it
-    did not; left out, `landed=None`, when it could not be read back)."""
+    showed one more occurrence of the typed text than before the keys
+    (typed_landed "true"; "false" when read back without one, the text
+    there already or typed over a selection that held it; left out,
+    `landed=None`, when it could not be read back)."""
     out = {"via": "hid-events", "focus_verified": "true", "focus_editable": "true", **(field or SPOTLIGHT_FIELD)}
     if bundle is not None:
         out["typed_bundle"] = bundle
@@ -464,9 +466,11 @@ def test_a_query_delivered_to_finder_while_spotlight_reopens_on_its_own_forces_t
     "landed", ["false", None], ids=["the field does not show the query", "the field could not be read back"]
 )
 def test_a_query_spotlight_took_but_did_not_show_back_gives_no_evidence(monkeypatch, landed):
-    # The keys went to Spotlight's field, but its value did not show the
-    # query (the client fails such a line; modelled here as acked), or could
-    # not be read at all: no read-back, no evidence. Fail closed.
+    # The keys went to Spotlight's field, but its value did not show one
+    # more occurrence of the query (the client fails a line whose field
+    # shows nothing of the text, and passes one whose field held the query
+    # already or replaced a selection with it, verify 3e, with this verdict),
+    # or could not be read at all: no read-back, no evidence. Fail closed.
     account = typed_into(SPOTLIGHT_BUNDLE, landed=landed)
     sent, asked, _ = drive(monkeypatch, SEARCH, first=FINDER_FRONT, after=spotlight_after, typed=lambda line: account)
     assert sent == SEARCH[:2] and len(forced(asked)) == 1, (sent, asked)

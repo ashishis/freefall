@@ -828,13 +828,17 @@ public final class Executor {
                 observed["typed_bundle"] = Self.deliveredBundle(pid: typedPID, front: frontmostPID(), own: ownPID,
                                                                  bundle: typedBundle, url: typedPID.flatMap(bundleURLOfPID))
                 // Never report success for text the field does not show. The
-                // verdict goes in the result (`typed_landed`: true, false, or
-                // none when the field could not be read back), never the text.
+                // verdict goes in the result (`typed_landed`: true only when
+                // the field showed one more occurrence of the text than before
+                // the keys, false when read back without one, none when it
+                // could not be read back), never the text. A line can pass
+                // with the verdict false: the field shows the text where a
+                // selection held it (readBack .shown), which proves nothing.
                 if case .type(let text) = cmd, Self.checksLanding(text) {
-                    let landed = textLanded(text, before: valueBefore, webBefore: webBefore, in: f, bundle: typedBundle,
-                                            selected: selectionBefore)
-                    observed["typed_landed"] = landed.map { $0 ? "true" : "false" }
-                    if landed == false {
+                    let read = textLanded(text, before: valueBefore, webBefore: webBefore, in: f, bundle: typedBundle,
+                                          selected: selectionBefore)
+                    observed["typed_landed"] = read?.verdict
+                    if read == .notSeen {
                         return ExecOutcome(ok: false, error: "\(Self.typedTextNotSeen): the keys were sent but \(f.describe) does "
                             + "not show the text; check the screen before typing again", via: via, postedAt: t, observed: observed,
                             planned: planned, cursor: cursor)
@@ -1110,7 +1114,7 @@ public final class Executor {
                                observed: observed, planned: planned, cursor: cursor)
         }
         let seen = waitForAXValue(field, timeout: timeout, matching: {
-            Self.didAXInsert(expected, before: before, after: $0, requireCountIncrease: true)
+            Self.readBack(of: expected, before: before, after: $0) == .landed
                 || (clearsOnSend && heldTextBefore && Self.isClearedAXValue($0))
         })
         guard let after = seen else {
@@ -1128,8 +1132,8 @@ public final class Executor {
                                observed: observed, planned: planned, cursor: cursor)
         }
         observed["value"] = after
-        if Self.didAXInsert(expected, before: before, after: after, requireCountIncrease: true) {
-            observed["typed_landed"] = "true"  // the field showed the text itself
+        if Self.readBack(of: expected, before: before, after: after) == .landed {
+            observed["typed_landed"] = "true"  // the field showed one more occurrence of the text
         }
         if clearsOnSend && Self.isClearedAXValue(after) {
             observed["detail"] = "the field held text and cleared after the line break; treated as sent"
@@ -2234,23 +2238,37 @@ public final class Executor {
         return count
     }
 
-    /// True when `after` reflects inserting `text` into `before`, allowing
-    /// editor normalization (e.g. Electron/Chromium `contenteditable` reporting
-    /// `"\n"` when empty and `text + "\n"` after insert, or NBSP spaces).
-    static func didAXInsert(_ text: String, before: String, after: String, requireCountIncrease: Bool) -> Bool {
-        let normText = normalizeAXText(text)
-        guard !normText.isEmpty else { return false }
-        let normBefore = normalizeAXText(before)
-        let normAfter = normalizeAXText(after)
-        guard normAfter != normBefore, normAfter.contains(normText) else { return false }
-        if requireCountIncrease && normBefore.contains(normText) {
-            return occurrenceCount(of: normText, in: normAfter) > occurrenceCount(of: normText, in: normBefore)
-        }
-        return true
+    /// What a field's value, read back after typing, says about the typed
+    /// text: the one standard behind `typed_landed` on every path (Drive's
+    /// HID, pid-bound and Private typing through textLanded, the Background
+    /// fallback, the AX insert). `.landed` only when the value holds one more
+    /// occurrence of the text than it did before the keys. A value that
+    /// changed and shows the text without a new occurrence is `.shown`, not
+    /// landed: the text may have been there all along (verify 3e: "Chrome"
+    /// typed into a field holding "Chrome" that became "ChromeX" by an
+    /// unrelated addition), or it replaced a selection that held it (Cmd+L,
+    /// then "youtube.com" over "https://www.youtube.com/"); the read-back
+    /// cannot tell the two apart, so neither is a verdict of true. Editor
+    /// normalization is allowed (Chromium's `"\n"` for an empty block, NBSP
+    /// spaces). The contents are compared here and never leave the client.
+    enum ReadBack {
+        case landed, shown, notSeen
+        /// The `typed_landed` verdict: "true" for a new occurrence alone.
+        var verdict: String { self == .landed ? "true" : "false" }
     }
 
-    func waitForAXInsert(_ text: String, before: String, field: AXTextField, requireCountIncrease: Bool) -> String? {
-        waitForAXValue(field) { Self.didAXInsert(text, before: before, after: $0, requireCountIncrease: requireCountIncrease) }
+    static func readBack(of text: String, before: String, after: String) -> ReadBack {
+        let normText = normalizeAXText(text)
+        guard !normText.isEmpty else { return .notSeen }
+        let normBefore = normalizeAXText(before)
+        let normAfter = normalizeAXText(after)
+        if occurrenceCount(of: normText, in: normAfter) > occurrenceCount(of: normText, in: normBefore) { return .landed }
+        return normAfter != normBefore && normAfter.contains(normText) ? .shown : .notSeen
+    }
+
+    /// Poll the field until its value shows one more occurrence of `text`.
+    func waitForAXInsert(_ text: String, before: String, field: AXTextField) -> String? {
+        waitForAXValue(field) { Self.readBack(of: text, before: before, after: $0) == .landed }
     }
 
     func waitForAXValue(_ field: AXTextField, timeout: Double? = nil, matching accept: (String) -> Bool) -> String? {
@@ -2291,11 +2309,23 @@ public final class Executor {
         let before = field.readValue() ?? ""
         // 1) Replace the selection (inserts at the caret, like typing).
         if field.isSettable(kAXSelectedTextAttribute), field.set(kAXSelectedTextAttribute, text) {
-            if let after = waitForAXInsert(text, before: before, field: field, requireCountIncrease: false) {
+            if let after = waitForAXInsert(text, before: before, field: field) {
                 var obs = field.summary()
                 obs["value"] = after
                 obs["typed_bundle"] = delivered
                 obs["typed_landed"] = "true"
+                return ExecOutcome(ok: true, via: "ax-insert", postedAt: t, observed: obs, planned: planned)
+            }
+            // The write took and the value shows the text, but no new
+            // occurrence of it (readBack .shown: it replaced a selection that
+            // held the text, or the text was there already). The text is in
+            // the field, so it is never written again as an append below; the
+            // verdict says the read-back could not establish it.
+            if let after = field.readValue(), Self.readBack(of: text, before: before, after: after) == .shown {
+                var obs = field.summary()
+                obs["value"] = after
+                obs["typed_bundle"] = delivered
+                obs["typed_landed"] = "false"
                 return ExecOutcome(ok: true, via: "ax-insert", postedAt: t, observed: obs, planned: planned)
             }
         }
@@ -2304,7 +2334,7 @@ public final class Executor {
         // not prepend a stray leading newline/space before the dictated text.
         let nextValue = (before == "\n" || before == "\r\n") && !text.hasPrefix("\n") ? text : before + text
         if field.isSettable(kAXValueAttribute), field.set(kAXValueAttribute, nextValue) {
-            if let after = waitForAXInsert(text, before: before, field: field, requireCountIncrease: true) {
+            if let after = waitForAXInsert(text, before: before, field: field) {
                 var obs = field.summary()
                 obs["value"] = after
                 obs["typed_bundle"] = delivered

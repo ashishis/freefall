@@ -429,10 +429,11 @@ public struct CommandResult: Codable, Equatable, Sendable {
     /// went, captured in the action that delivered them: `typed_bundle` (the
     /// app of the input that had the keyboard: the app in front's, or for a
     /// panel only a bundle under /System, as `focus_app_bundle`) and
-    /// `typed_landed` ("true" when that field then showed the text, "false"
-    /// when read and it did not, absent when unreadable), beside the verified
-    /// input's `focus_role`, `focus_subrole` and `focus_name`. The verdict
-    /// travels, never the text.
+    /// `typed_landed` ("true" when that field then showed one more occurrence
+    /// of the text than before the keys, "false" when read back without one,
+    /// which a passing line can carry too, absent when unreadable), beside
+    /// the verified input's `focus_role`, `focus_subrole` and `focus_name`.
+    /// The verdict travels, never the text.
     public var observed: JSONValue?
 
     public init(cmdID: String, ok: Bool, at: Double, error: String? = nil, observed: JSONValue? = nil) {
