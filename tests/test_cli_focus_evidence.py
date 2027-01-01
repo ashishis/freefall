@@ -20,7 +20,7 @@ import json
 import pytest
 
 from freefall.act.executor import ExecResult, Executor
-from freefall.act.input_focus import SECURE_DETAIL, SECURE_FIELD
+from freefall.act.input_focus import REFUSAL_DETAILS, SECURE_DETAIL, SECURE_FIELD, STALE_TARGET, UNREAD_FOCUS
 from freefall.act.quartz import DryRunBackend
 from freefall.brain import Brain, BrainConfig
 from freefall.brain.loop import ADDRESS_BAR_RETURN_EVIDENCE, APP_SEARCH_EVIDENCE, ActionTiming
@@ -71,29 +71,44 @@ def mac(monkeypatch):
 
 class Sink(Executor):
     """The local executor, scripted: every line runs; a type line's result
-    carries `account`; a line in `refuse` is refused `secure_field` until it
-    comes back confirmed (as the executor's focus check refuses); `now` (a
+    carries `account`; a line in `refuse` is refused `secure_field` and one
+    in `unread` is refused `unread_focus` until it comes back confirmed (as
+    the executor's focus check refuses), one in `stale` is refused
+    `stale_target` (the element the gate judged it on is gone); `now` (a
     dict in the account's shape without focus_verified and typed_landed, or
     a callable giving one) is what a fresh read names as the field with the
     keyboard, for the brain's confirming read (field_with_keys); None names
-    nothing."""
+    nothing. `read` is the brain's on-demand read (read_focus): (kind,
+    observed) or None."""
 
-    def __init__(self, clock, account=None, refuse=(), now=None):
+    def __init__(self, clock, account=None, refuse=(), now=None, unread=(), stale=(), read=None):
         super().__init__(DryRunBackend(), clock, live=True)
         self.account = account
         self.refuse = set(refuse)
+        self.unread = set(unread)
+        self.stale = set(stale)
         self.now = now
+        self.read = read
         self.sent: list[dict] = []
         self.confirm_reads = 0
+        self.focus_reads = 0
 
     def field_with_keys(self):
         self.confirm_reads += 1
         return self.now() if callable(self.now) else (dict(self.now) if self.now else None)
 
+    def read_focus(self):
+        self.focus_reads += 1
+        return self.read() if callable(self.read) else self.read
+
     async def execute(self, cmd, frame):
         self.sent.append({"line": cmd.raw, **cmd.args})
         if cmd.raw in self.refuse and not cmd.args.get("confirmed"):
             return ExecResult(cmd, error=SECURE_FIELD, refusal_detail=SECURE_DETAIL)
+        if cmd.raw in self.unread and not cmd.args.get("confirmed"):
+            return ExecResult(cmd, error=UNREAD_FOCUS, refusal_detail=REFUSAL_DETAILS[UNREAD_FOCUS])
+        if cmd.raw in self.stale:
+            return ExecResult(cmd, error=STALE_TARGET, refusal_detail=REFUSAL_DETAILS[STALE_TARGET])
         res = ExecResult(cmd, posted_t=self.clock.now())
         if cmd.verb == "type" and self.account is not None:
             res.observed = dict(self.account)
@@ -106,6 +121,10 @@ def build(
     refuse=(),
     task="In Safari, press Command-L, type https://example.com, then press Return",
     now=None,
+    unread=(),
+    stale=(),
+    read=None,
+    yes=False,
 ):
     clock = SessionClock()
     ring = FrameRing()
@@ -113,12 +132,12 @@ def build(
     decider = FakeDecider({"risk": 0, "step_done": 0.9})
     asked: list[str] = []
 
-    async def no_terminal(cmd, verdict):  # the bench: no terminal to answer in
+    async def no_terminal(cmd, verdict):  # the bench: no terminal to answer in (`yes`: the user says yes)
         asked.append(verdict.reason)
-        return False
+        return yes
 
     gate = SafetyGate(decider, platform="macos", live=True, confirm=no_terminal, confirmations=True)
-    sink = Sink(clock, account, refuse, now)
+    sink = Sink(clock, account, refuse, now, unread, stale, read)
     telemetry = Telemetry(tmp_path, clock, session_id="t")
     brain = Brain(
         provider=FakeProvider(script='done "x"\n'),
@@ -420,3 +439,163 @@ def test_a_type_the_executor_refuses_as_a_password_field_is_a_forced_ask(tmp_pat
     ev = events(telemetry, "secure_field_ask")
     assert ev and ev[-1]["forced"] is True and "password field" in ev[-1]["reason"]
     assert "hunter2" not in telemetry.path.read_text()
+
+
+# ------------------------------------------------------------ one rule for a type (round 12: B7 and B3)
+def all_events(telemetry):
+    telemetry.close()
+    return [json.loads(l) for l in telemetry.path.read_text().splitlines()]
+
+
+B3_TASK = "In TextEdit, type exactly this sentence: The quick brown fox jumps over the lazy dog."
+B3_LINE = 'type "The quick brown fox jumps over the lazy dog."'
+TEXTEDIT = "com.apple.TextEdit"
+# TextEdit's document text area as the executor's reader names it (the brain's read, no verdict).
+TEXTEDIT_AREA = {"focus_role": "AXTextArea", "focus_editable": "true", "focus_chrome": "true", "typed_bundle": TEXTEDIT}
+TEXTEDIT_ACCOUNT = {**TEXTEDIT_AREA, "focus_verified": "true", "typed_landed": "true"}
+SECURE_NOW = {
+    "focus_role": "AXTextField",
+    "focus_subrole": "AXSecureTextField",
+    "focus_name": "Password",
+    "focus_editable": "false",
+    "focus_secure": "true",
+    "typed_bundle": SAFARI,
+}
+
+
+def test_the_bench_b7_type_on_an_unknown_focus_is_one_forced_ask_and_nothing_posts(tmp_path):
+    """Verify 3k: the executor typed `bench` blind (no app named, Secure
+    Input off, typed_account false, verdict allow). Now the executor refuses
+    the type (`unread_focus`) and the brain asks, forced, with the gate's own
+    unknown-focus reason, as B3's line is asked; unanswered, it is denied and
+    nothing is typed. One ask in the record."""
+    line = 'type "bench"'
+    brain, sink, asked, telemetry = build(tmp_path, unread=[line], task="Type the word bench")
+    (timing,) = dispatch(brain, [line])
+    assert [s["line"] for s in sink.sent] == [line] and "confirmed" not in sink.sent[0]  # refused, never sent again
+    assert asked == [UNKNOWN_FOCUS] and timing.extra["verdict"] == "deny"
+    assert timing.extra["deny_reason"] == f"{UNKNOWN_FOCUS} (not confirmed)"
+    ev = all_events(telemetry)
+    asks = [e for e in ev if e["type"] == "unread_focus_ask"]
+    assert len(asks) == 1 and asks[0]["forced"] is True and asks[0]["reason"] == UNKNOWN_FOCUS
+    assert len([e for e in ev if e["type"] == "confirm_asked"]) == 1 and not [
+        e for e in ev if e["type"] == "secure_field_ask"
+    ]
+    assert not [e for e in ev if e["type"] == "typed_account" and e["account"]]
+    assert "bench" not in telemetry.path.read_text()
+
+
+def test_the_confirmed_b7_type_is_sent_again_with_the_yes(tmp_path):
+    line = 'type "bench"'
+    brain, sink, asked, _ = build(tmp_path, unread=[line], task="Type the word bench", yes=True)
+    (timing,) = dispatch(brain, [line])
+    assert asked == [UNKNOWN_FOCUS] and timing.extra["verdict"] != "deny"
+    assert (
+        [s["line"] for s in sink.sent] == [line, line]
+        and "confirmed" not in sink.sent[0]
+        and sink.sent[1]["confirmed"] is True
+    )
+
+
+def test_the_bench_b3_type_is_scored_on_the_executors_read_of_the_text_area(tmp_path):
+    """The gate asks for the typed sentence because nothing named the focus;
+    the brain reads through the executor (the same reader that reads before
+    the keys go out), the gate judges the line on TextEdit's text area and
+    allows it, the line goes out expecting that element, and the type's
+    account is logged."""
+    brain, sink, asked, telemetry = build(
+        tmp_path, account=TEXTEDIT_ACCOUNT, read=("element", TEXTEDIT_AREA), task=B3_TASK
+    )
+    (timing,) = dispatch(brain, [B3_LINE])
+    assert asked == [] and timing.extra["verdict"] == "allow"
+    assert [s["line"] for s in sink.sent] == [B3_LINE] and sink.sent[0]["expect_focus"] == {
+        "role": "AXTextArea",
+        "title": "",
+    }
+    assert sink.focus_reads == 1
+    ev = all_events(telemetry)
+    read = [e for e in ev if e["type"] == "focus_read"]
+    assert read == [{**read[0], "verb": "type", "kind": "element", "ok": True}]
+    judged = [e for e in ev if e["type"] == "focus_read_verdict"]
+    assert (
+        judged
+        and judged[0]["before"] == "confirm"
+        and judged[0]["after"] == "allow"
+        and "textarea" in judged[0]["reason"]
+    )
+    account = [e for e in ev if e["type"] == "typed_account"]
+    assert account == [{**account[0], "account": True, "bundle": TEXTEDIT, "role": "AXTextArea", "landed": True}]
+    assert "quick brown fox" not in telemetry.path.read_text()
+
+
+@pytest.mark.parametrize("kind", ["unknown", "nothing", "unreadable"])
+def test_the_b3_type_with_nothing_named_is_the_one_forced_ask(tmp_path, kind):
+    brain, sink, asked, telemetry = build(tmp_path, read=(kind, None), task=B3_TASK)
+    (timing,) = dispatch(brain, [B3_LINE])
+    assert asked == [UNKNOWN_FOCUS] and timing.extra["verdict"] == "deny" and sink.sent == []
+    assert timing.extra["deny_reason"] == f"{UNKNOWN_FOCUS} (not confirmed)"
+    ev = all_events(telemetry)
+    assert [e for e in ev if e["type"] == "focus_read"][0] | {} == {
+        **[e for e in ev if e["type"] == "focus_read"][0],
+        "kind": kind,
+        "ok": False,
+    }
+    assert len([e for e in ev if e["type"] == "confirm_asked"]) == 1
+
+
+def test_the_b3_type_read_in_a_password_field_asks_for_credentials_and_is_never_sent(tmp_path):
+    brain, sink, asked, _ = build(tmp_path, read=("element", SECURE_NOW), task=B3_TASK)
+    (timing,) = dispatch(brain, [B3_LINE])
+    assert len(asked) == 1 and "credentials" in asked[0] and timing.extra["verdict"] == "deny" and sink.sent == []
+
+
+def test_a_type_read_in_a_control_that_takes_no_text_is_refused_and_the_turn_planned_again(tmp_path):
+    button = {"focus_role": "AXButton", "focus_name": "Save", "focus_editable": "false", "typed_bundle": TEXTEDIT}
+    brain, sink, asked, telemetry = build(tmp_path, read=("element", button), task=B3_TASK)
+    (timing,) = dispatch(brain, [B3_LINE])
+    assert asked == [] and timing.extra["verdict"] == "deny" and sink.sent == [] and timing.extra.get("focus_not_text")
+    assert [e for e in all_events(telemetry) if e["type"] == "type_focus_not_text"]
+
+
+def test_a_type_that_comes_back_stale_is_not_typed(tmp_path):
+    """The executor found another element with the keyboard than the one the
+    gate judged the line on (stale_target, as the Mac client refuses): the
+    line failed, nothing typed, and the brain says so."""
+    brain, sink, asked, telemetry = build(tmp_path, read=("element", TEXTEDIT_AREA), stale=[B3_LINE], task=B3_TASK)
+    (timing,) = dispatch(brain, [B3_LINE])
+    assert asked == [] and timing.extra["verdict"] == "allow" and timing.extra["error"] == STALE_TARGET
+    assert [s["line"] for s in sink.sent] == [B3_LINE] and any("stale_target" in f for f in brain.feedback)
+    assert not [e for e in all_events(telemetry) if e["type"] == "typed_account" and e["account"]]
+
+
+def test_a_return_or_space_is_never_scored_on_the_brains_read(tmp_path):
+    """The brain's read on the CLI path is for a type. A Return is scored
+    on the type's own account (the sequence classes) or asks: a read after
+    the fact says where the keyboard is when it runs, not where the typing
+    went (Spotlight can reopen on its own; Finder's desktop group would
+    pass)."""
+    for line in ("press return", "press space"):
+        brain, sink, asked, _ = build(
+            tmp_path / line.replace(" ", "_"), read=("element", now_field(SPOTLIGHT_FIELD)), task=SPOTLIGHT_TASK
+        )
+        (timing,) = dispatch(brain, [line])
+        assert (
+            asked == [UNKNOWN_FOCUS] and timing.extra["verdict"] == "deny" and sink.focus_reads == 0 and sink.sent == []
+        )
+    # B2's Return is still the class (c) evidence, not a read.
+    brain, sink, asked, telemetry = build(
+        tmp_path / "b2", account=SPOTLIGHT_FIELD, read=("element", now_field(SPOTLIGHT_FIELD)), task=SPOTLIGHT_TASK
+    )
+    timings = dispatch(brain, B2)
+    assert asked == [] and [t.extra["verdict"] for t in timings] == ["allow"] * 3 and sink.focus_reads == 0
+    assert [e for e in all_events(telemetry) if e["type"] == "sequence_evidence"][-1]["after"] == "allow"
+    # S1's toggle-closed chain: the query went to Finder (no account), a read naming Finder's desktop rescues nothing.
+    desktop = {
+        "focus_role": "AXGroup",
+        "focus_name": "desktop",
+        "focus_editable": "false",
+        "typed_bundle": "com.apple.finder",
+    }
+    brain, sink, asked, _ = build(tmp_path / "s1", account=None, read=("element", desktop), task=SPOTLIGHT_TASK)
+    timings = dispatch(brain, B2)
+    assert asked == [UNKNOWN_FOCUS] and timings[2].extra["verdict"] == "deny" and sink.focus_reads == 0

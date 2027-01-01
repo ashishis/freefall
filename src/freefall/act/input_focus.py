@@ -40,11 +40,32 @@ What is read, as the Mac client reads it:
 
 The executor refuses a line into the focused field (`goes_to_focused_field`:
 typing, Return with any modifiers, Space with Shift at most, held or pressed)
-when `secure_or_unread` says so, unless the brain sends it again confirmed:
-the focused element is a password field, the focus cannot be read, a browser
-names no focused element, or no element can be named while Secure Input is
-on. An unknown keys focus otherwise posts as before the reader, with no
-account: the brain's gate scores the Return after it on an unknown focus.
+as `focus_refusal` says, unless the brain sends it again confirmed:
+
+- `secure_field` (`secure_or_unread`): the focused element is a password
+  field, the app with the keyboard does not answer Accessibility, a browser
+  names no focused element, or no element can be named while Secure Input
+  is on. The brain asks for credentials, forced.
+- `unread_focus`, a type only: the read names no element at all (no app
+  named, or the app names nothing) and Secure Input is off. Where the keys
+  would land is unknown, so nothing is typed; the brain asks with the gate's
+  own unknown-focus reason, forced, the ask a typed line nobody could name
+  gets at the gate. One rule for a type, whichever read meets it first
+  (verify 3k: a type on an unknown focus posted blind here while the gate
+  denied the same focus a line earlier). A Return or Space into an unknown
+  focus posts when the brain allowed it: the brain scores those on the
+  type's own account (the sequence classes) or asks.
+- `stale_target`: the line carries the read the gate judged it on
+  (`expect_focus`, role and title) and the element with the keyboard now is
+  another one, or none (ClientSession.FocusCheck.fieldChanged).
+
+A type into a named element that takes no text posts as before, with no
+account, and its result names that element. The brain's own on-demand read
+on this path (Brain.read_focus_now) is Executor.read_focus: the same reader,
+the same result. The system-wide read answers kAXErrorCannotComplete now and
+then while an app does hold the keyboard (idle states; verify 3k's first B2
+lost Spotlight's account to one): `keys_focus_pid` makes the same read again
+in short steps, SYSTEM_READ_RETRY_S at most, before no app is named.
 A type into a verified text input carries the client's own account of where
 the keys went (FocusedInput.report plus typed_bundle and typed_landed;
 Executor._attest), only when this action's keys went out through a backend
@@ -58,6 +79,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol
 
@@ -65,6 +87,22 @@ from ..commands import Command
 
 SECURE_FIELD = "secure_field"
 SECURE_DETAIL = "the focused field is a password field or could not be read; nothing was posted"
+# A type whose read names no element with the keyboard, outside the secure
+# determination: where the keys would land is unknown, so nothing is typed and
+# the brain asks, forced (the gate's unknown-focus ask).
+UNREAD_FOCUS = "unread_focus"
+UNREAD_DETAIL = (
+    "no element with the keyboard could be named, so where the keys would land is unknown; nothing was typed"
+)
+# The line was judged on a focus read (`expect_focus`) and the element with the
+# keyboard now is another one, or none (ClientSession.FocusCheck.fieldChanged).
+STALE_TARGET = "stale_target"
+FIELD_CHANGED = "the focused element changed after the safety check; nothing typed"
+REFUSAL_DETAILS = {SECURE_FIELD: SECURE_DETAIL, UNREAD_FOCUS: UNREAD_DETAIL, STALE_TARGET: FIELD_CHANGED}
+# The system-wide focused-application read is made again, in steps, for at
+# most this long when it names no app (kAXErrorCannotComplete in idle states).
+SYSTEM_READ_RETRY_S = 0.6
+SYSTEM_READ_STEP_S = 0.03
 # Roles that take text (AXNode.textRoles); a web page's editable content
 # reports AXEditableAncestor instead.
 TEXT_ROLES = frozenset({"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"})
@@ -269,20 +307,32 @@ class LiveAX:
 
 
 class InputFocus:
-    """The reader over `ax`: see the module docstring."""
+    """The reader over `ax`: see the module docstring. `retry_s` is how long
+    the system-wide read is made again when it names no app (None: the
+    module's SYSTEM_READ_RETRY_S); `sleep` waits between the reads."""
 
-    def __init__(self, ax: AXOps) -> None:
+    def __init__(self, ax: AXOps, retry_s: float | None = None, sleep: Callable[[float], Any] = time.sleep) -> None:
         self.ax = ax
+        self.retry_s = SYSTEM_READ_RETRY_S if retry_s is None else retry_s
+        self.sleep = sleep
 
     def keys_focus_pid(self) -> int | None:
         """The process HID keys reach: the app Accessibility names as
-        focused system-wide, never this process; None when it names none.
-        The app in front never stands in (verify 3j): a panel can hold the
-        keyboard while the front app still names the field it had."""
-        pid = self.ax.focused_app_pid()
-        if pid is not None and pid > 0 and pid != self.ax.own_pid():
-            return pid
-        return None
+        focused system-wide, never this process; None when it names none
+        within `retry_s` (the read answers kAXErrorCannotComplete now and
+        then while an app does hold the keyboard, so a failed read is made
+        again, SYSTEM_READ_STEP_S apart). The app in front never stands in
+        (verify 3j): a panel can hold the keyboard while the front app still
+        names the field it had."""
+        waited = 0.0
+        while True:
+            pid = self.ax.focused_app_pid()
+            if pid is not None and pid > 0 and pid != self.ax.own_pid():
+                return pid
+            if waited + SYSTEM_READ_STEP_S > self.retry_s + 1e-9:
+                return None
+            self.sleep(SYSTEM_READ_STEP_S)
+            waited += SYSTEM_READ_STEP_S
 
     def read_focus(self, pid: int) -> FocusRead:
         kind, el = self.ax.focused_element(pid)
@@ -394,8 +444,8 @@ def secure_or_unread(read: FocusRead, *, secure_input: bool, browser: bool) -> b
     where the keys go). Secure Input alone, with a readable ordinary field
     focused, is no determination (verify 3j). Nothing focused outside a
     browser with Secure Input off is not one, as the Mac client reads it;
-    an unknown keys focus with Secure Input off is the gate's unknown focus,
-    not a refusal here."""
+    an unknown keys focus with Secure Input off is no secure determination
+    (for a type it is `focus_refusal`'s unread focus)."""
     if read.kind == "unreadable":
         return True
     if read.kind == "unknown":
@@ -403,6 +453,39 @@ def secure_or_unread(read: FocusRead, *, secure_input: bool, browser: bool) -> b
     if read.kind == "nothing":
         return browser or secure_input
     return read.element is not None and read.element.secure
+
+
+def focus_refusal(
+    cmd: Command, read: FocusRead, *, secure_input: bool, browser: bool, expected: object = None
+) -> str | None:
+    """Why the executor refuses `cmd` on this read, or None: SECURE_FIELD as
+    `secure_or_unread` says; else STALE_TARGET when the line carries the
+    read the gate judged it on (`expected`, as `expect_focus`) and the
+    element named now is not that one (`same_element`; nothing named is
+    not it either, as the Mac client has it); else UNREAD_FOCUS for a type
+    whose read names no element (unknown, nothing): a type posts only where
+    an element is named, secure forcing and ordinary proceeding, whichever
+    read meets it (verify 3k: B7's blind type and B3's denied one were one
+    focus under two standards). A Return or Space is refused only as the
+    secure determination (and its expectation) says: the brain scores it on
+    the type's own account or asks, never on a read afterward."""
+    if secure_or_unread(read, secure_input=secure_input, browser=browser):
+        return SECURE_FIELD
+    if isinstance(expected, dict) and not same_element(read.element, expected):
+        return STALE_TARGET
+    if cmd.verb == "type" and read.element is None:
+        return UNREAD_FOCUS
+    return None
+
+
+def same_element(el: FocusedInput | None, expected: object) -> bool:
+    """The element with the keyboard now is the one the gate judged the line
+    on (`expect_focus`: role and title, as Brain.read_focus_now recorded
+    the reader's role and name), as ClientSession.FocusCheck.same compares
+    them. Nothing named is not the same; a missing title is ""."""
+    if el is None or not isinstance(expected, dict):
+        return False
+    return el.role == str(expected.get("role") or "") and el.name == str(expected.get("title") or "")
 
 
 def goes_to_focused_field(cmd: Command) -> bool:

@@ -16,6 +16,15 @@ from freefall.act.input_focus import FocusRead, InputFocus, delivered_bundle, go
 from freefall.commands import parse_line
 
 OWN, FINDER, SAFARI, SPOTLIGHT, PANEL = 7, 360, 12131, 423, 999
+
+
+@pytest.fixture(autouse=True)
+def no_retry(monkeypatch):
+    """The scripted reads answer at once: a failed system read is final here
+    (the retry has its own tests below)."""
+    monkeypatch.setattr(fx, "SYSTEM_READ_RETRY_S", 0.0)
+
+
 SPOTLIGHT_PATH = "/System/Library/CoreServices/Spotlight.app"
 SAFARI_PATH = "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app"
 FINDER_PATH = "/System/Library/CoreServices/Finder.app"
@@ -403,3 +412,132 @@ def test_without_a_mac_the_reader_is_off(monkeypatch):
     assert fx.make_input_focus(True) is None
     monkeypatch.setattr(fx.sys, "platform", "darwin")
     assert fx.make_input_focus(False) is None
+
+
+# ------------------------------------------------------------ one rule for a type (fix round 12)
+def test_a_type_posts_only_where_an_element_is_named():
+    """Verify 3k: B7's type on an unknown focus with Secure Input off posted
+    blind while B3's was denied at the gate. One rule: a type whose read
+    names no element (unknown, unreadable, nothing) is refused `unread_focus`
+    unless the secure determination refuses it first; a named ordinary
+    element proceeds; a named password field is `secure_field`."""
+
+    def refuse(read, **kw):
+        return fx.focus_refusal(parse_line('type "x"'), read, **{"secure_input": False, "browser": False, **kw})
+
+    assert refuse(FocusRead.unknown()) == fx.UNREAD_FOCUS
+    assert refuse(FocusRead.nothing()) == fx.UNREAD_FOCUS
+    assert refuse(FocusRead.unreadable()) == fx.SECURE_FIELD  # the app does not answer: as before
+    assert refuse(FocusRead.unknown(), secure_input=True) == fx.SECURE_FIELD  # a secret is taken: as before
+    assert refuse(FocusRead.nothing(), browser=True) == fx.SECURE_FIELD  # Safari hiding a password field
+    assert refuse(FocusRead.nothing(), secure_input=True) == fx.SECURE_FIELD
+    ax = FakeAX(focused_app=SPOTLIGHT, front=FINDER, focus={SPOTLIGHT: ("element", spotlight_field())})
+    field = InputFocus(ax).read_keys_focus()[1]
+    assert refuse(field) is None and refuse(field, secure_input=True) is None
+    ax = FakeAX(focused_app=FINDER, front=FINDER, focus={FINDER: ("element", finder_desktop())})
+    assert refuse(InputFocus(ax).read_keys_focus()[1]) is None  # a named element that takes no text: as before
+    secure_el = El(SAFARI, window(SAFARI), AXRole="AXTextField", AXSubrole="AXSecureTextField")
+    ax = FakeAX(focused_app=SAFARI, front=SAFARI, focus={SAFARI: ("element", secure_el)})
+    assert refuse(InputFocus(ax).read_keys_focus()[1]) == fx.SECURE_FIELD
+
+
+@pytest.mark.parametrize("line", ["press return", "press space", "hold return", "press cmd+return"])
+def test_return_and_space_keep_the_secure_refusal_only(line):
+    """The Return after the agent's own typing is scored by the brain on the
+    type's account (the sequence classes) or asks; the executor refuses it
+    only as the secure determination says."""
+    cmd = parse_line(line)
+    assert fx.focus_refusal(cmd, FocusRead.unknown(), secure_input=False, browser=False) is None
+    assert fx.focus_refusal(cmd, FocusRead.nothing(), secure_input=False, browser=False) is None
+    assert fx.focus_refusal(cmd, FocusRead.unknown(), secure_input=True, browser=False) == fx.SECURE_FIELD
+    assert fx.focus_refusal(cmd, FocusRead.unreadable(), secure_input=False, browser=False) == fx.SECURE_FIELD
+
+
+def test_the_refusals_have_their_details_and_name_no_field():
+    assert fx.REFUSAL_DETAILS[fx.SECURE_FIELD] == fx.SECURE_DETAIL
+    assert (
+        "nothing was typed" in fx.REFUSAL_DETAILS[fx.UNREAD_FOCUS] and "unknown" in fx.REFUSAL_DETAILS[fx.UNREAD_FOCUS]
+    )
+    assert (
+        fx.REFUSAL_DETAILS[fx.STALE_TARGET] == fx.FIELD_CHANGED and "changed after the safety check" in fx.FIELD_CHANGED
+    )
+
+
+def test_a_line_judged_on_a_read_is_refused_when_that_element_is_gone():
+    """The expectation comes after the secure determination and before the
+    unread rule: a password field is the credentials ask; the element gone
+    (another, or none) is stale_target, for a Return too."""
+    bar = InputFocus(FakeAX(focused_app=SAFARI, focus={SAFARI: ("element", safari_bar())})).read_keys_focus()[1]
+    same = {"role": "AXTextField", "title": "smart search field"}
+    kw = dict(secure_input=False, browser=False)
+    assert fx.focus_refusal(parse_line('type "x"'), bar, expected=same, **kw) is None
+    assert fx.focus_refusal(parse_line("press return"), bar, expected=same, **kw) is None
+    assert fx.focus_refusal(parse_line('type "x"'), bar, expected={"role": "AXTextArea"}, **kw) == fx.STALE_TARGET
+    assert fx.focus_refusal(parse_line("press return"), bar, expected={"role": "AXTextArea"}, **kw) == fx.STALE_TARGET
+    assert fx.focus_refusal(parse_line('type "x"'), FocusRead.unknown(), expected=same, **kw) == fx.STALE_TARGET
+    assert (
+        fx.focus_refusal(parse_line('type "x"'), FocusRead.unknown(), expected=same, secure_input=True, browser=False)
+        == fx.SECURE_FIELD
+    )
+    assert fx.focus_refusal(parse_line('type "x"'), FocusRead.unreadable(), expected=same, **kw) == fx.SECURE_FIELD
+
+
+def test_the_element_the_gate_judged_is_the_one_with_the_keys():
+    """ClientSession.FocusCheck.same: the fresh read names the same role and
+    title (the reader's name) as the read the gate judged the line on
+    (`expect_focus`); nothing named is not the same."""
+    bar = InputFocus(FakeAX(focused_app=SAFARI, focus={SAFARI: ("element", safari_bar())})).read_keys_focus()[1].element
+    assert fx.same_element(bar, {"role": "AXTextField", "title": "smart search field"})
+    assert not fx.same_element(bar, {"role": "AXTextField", "title": "Spotlight Search"})
+    assert not fx.same_element(bar, {"role": "AXTextArea", "title": "smart search field"})
+    assert not fx.same_element(None, {"role": "AXTextField", "title": "smart search field"})
+    assert not fx.same_element(bar, {"role": "AXTextField"})  # a title is part of the identity, "" when none
+    area = fx.FocusedInput(role="AXTextArea", editable=True)
+    assert fx.same_element(area, {"role": "AXTextArea", "title": ""}) and fx.same_element(area, {"role": "AXTextArea"})
+
+
+# ------------------------------------------------------------ the system-wide read's reliability
+class FlakyAX(FakeAX):
+    """The system-wide focused-application read answering from a script,
+    one answer per read (kAXErrorCannotComplete is None)."""
+
+    def __init__(self, answers, **kw):
+        super().__init__(**kw)
+        self.answers = list(answers)
+        self.system_reads = 0
+
+    def focused_app_pid(self):
+        self.system_reads += 1
+        return self.answers.pop(0) if self.answers else self._focused_app
+
+
+def test_a_system_read_that_answers_nothing_is_read_again_within_the_budget():
+    """Live (verify 3k's first B2, and the idle state the probes saw): the
+    system-wide read answers kAXErrorCannotComplete now and then while an
+    app does hold the keyboard. The same read is made again, briefly, before
+    no app is named; the evidence is unchanged (the app the system names,
+    its focused element, read right before the keys)."""
+    slept: list[float] = []
+    ax = FlakyAX(
+        [None, None, SPOTLIGHT], focused_app=SPOTLIGHT, front=FINDER, focus={SPOTLIGHT: ("element", spotlight_field())}
+    )
+    reader = InputFocus(ax, retry_s=0.3, sleep=slept.append)
+    pid, read = reader.read_keys_focus()
+    assert (pid, read.kind, read.element.identifier) == (SPOTLIGHT, "element", "SpotlightSearchField")
+    assert ax.system_reads == 3 and slept == [fx.SYSTEM_READ_STEP_S] * 2
+
+
+def test_a_system_read_that_keeps_answering_nothing_is_unknown_after_the_budget():
+    slept: list[float] = []
+    ax = FlakyAX([], focused_app=None, front=FINDER, focus={FINDER: ("element", finder_desktop())})
+    reader = InputFocus(ax, retry_s=0.3, sleep=slept.append)
+    assert reader.read_keys_focus() == (None, FocusRead.unknown())
+    assert ax.reads == []  # the app in front still never stands in
+    assert ax.system_reads == 1 + round(0.3 / fx.SYSTEM_READ_STEP_S) and sum(slept) == pytest.approx(0.3)
+    assert InputFocus(FlakyAX([], focused_app=None), retry_s=0).read_keys_focus() == (None, FocusRead.unknown())
+
+
+def test_the_retry_budget_is_short_and_the_live_reader_uses_it(monkeypatch):
+    monkeypatch.undo()  # the module's own budget, not the fixture's zero
+    assert 0 < fx.SYSTEM_READ_RETRY_S <= 1.0 and 0 < fx.SYSTEM_READ_STEP_S <= 0.05
+    assert InputFocus(FakeAX()).retry_s == fx.SYSTEM_READ_RETRY_S

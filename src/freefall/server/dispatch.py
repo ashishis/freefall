@@ -1741,12 +1741,14 @@ class SessionBrain(Brain):
             return None
         return _report_element(f)
 
-    async def read_focus_now(self):
+    async def read_focus_now(self, cmd=None):
         """The keyboard focus read by the client on demand, after the last
         line sent finished (`ax.query` with `focus`, clients with the
         `ax.focus` capability): (element, bundle id keys go to), or None.
 
-        Fail closed: None when the client lacks the capability, nothing was
+        Read for every line that asks (`cmd` is unused here: the client
+        checks the element right before the key, `expect_focus`). Fail
+        closed: None when the client lacks the capability, nothing was
         sent yet, it does not answer within FOCUS_READ_S nor to one more ask
         within FOCUS_READ_LIMIT_S of the first, the answer names
         another command than the last one sent, it was read in another app

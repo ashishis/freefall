@@ -23,6 +23,7 @@ from typing import AsyncIterator, Callable, Iterable, NamedTuple, Protocol, Text
 
 from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult, type_refusal
+from ..act.input_focus import UNREAD_FOCUS
 from ..act.focus import (
     TRANSIENT_KINDS,
     WINDOWS_FRAME_HOSTS,
@@ -931,6 +932,43 @@ def delivery(observed: object) -> Delivery | None:
     return named_field(observed)
 
 
+def _field_marks(observed: dict, el: dict) -> dict:
+    """The subrole, identifier and chrome marker an account or read names,
+    onto the gate's element `el` (untrusted app text, capped)."""
+    subrole = observed.get("focus_subrole")
+    if isinstance(subrole, str) and subrole.strip():
+        el["subrole"] = subrole.strip()[:64]
+    ident = observed.get("focus_id")
+    if isinstance(ident, str) and ident.strip():
+        el["id"] = ident.strip()[:80]
+    chrome = observed.get("focus_chrome")
+    if chrome in ("true", "false"):
+        # The client's chrome marker (gate.chrome_marked): the input sits in
+        # the app's own window with no web area over it; a page cannot set it.
+        el["chrome_ui"] = chrome == "true"
+    return el
+
+
+def read_element(observed: object) -> dict | None:
+    """The element with the keyboard as the CLI executor's read names it
+    (Executor.read_focus, the account's shape without a verdict), as the
+    gate's element for a line judged on the read: any named element, a
+    text input or not, with its role, name, subrole, identifier and chrome
+    marker; a password field as AXSecureTextField whatever its role (as
+    SessionBrain.read_focus_now names one). None when no element is
+    named. Untrusted app text, capped."""
+    if not isinstance(observed, dict):
+        return None
+    role = observed.get("focus_role")
+    if not isinstance(role, str) or not role or len(role) > 64:
+        return None
+    el: dict = {"role": "AXSecureTextField" if observed.get("focus_secure") == "true" else role}
+    name = observed.get("focus_name")
+    if isinstance(name, str) and name.strip():
+        el["title"] = name.strip()[:80]
+    return _field_marks(observed, el)
+
+
 def named_field(observed: object) -> Delivery | None:
     """A field as a client names one in a type line's account shape (the
     result's observed fields, or a fresh read in that shape: the CLI
@@ -943,17 +981,7 @@ def named_field(observed: object) -> Delivery | None:
     el = verified_focus(observed)
     if el is None:
         return None
-    subrole = observed.get("focus_subrole")
-    if isinstance(subrole, str) and subrole.strip():
-        el["subrole"] = subrole.strip()[:64]
-    ident = observed.get("focus_id")
-    if isinstance(ident, str) and ident.strip():
-        el["id"] = ident.strip()[:80]
-    chrome = observed.get("focus_chrome")
-    if chrome in ("true", "false"):
-        # The client's chrome marker (gate.chrome_marked): the input sits in
-        # the app's own window with no web area over it; a page cannot set it.
-        el["chrome_ui"] = chrome == "true"
+    _field_marks(observed, el)
     bundle = observed.get("typed_bundle")
     if not isinstance(bundle, str) or not 0 < len(bundle) <= 255:
         bundle = None
@@ -5076,11 +5104,45 @@ class Brain:
         """Wait briefly for a focus report that is due (SessionBrain)."""
         return None
 
-    async def read_focus_now(self) -> tuple[dict, str | None] | None:
-        """The keyboard focus the client reads on demand after the last line
-        sent finished, with the bundle id keys go to (SessionBrain, clients
-        with `ax.focus`); None here and whenever no read counts."""
-        return None
+    async def read_focus_now(self, cmd: Command | None = None) -> tuple[dict, str | None] | None:
+        """The keyboard focus read on demand for scoring `cmd`, with the
+        bundle id keys go to; None whenever no read counts.
+
+        Here, the CLI path: for a type line, the executor's own reader
+        (act.Executor.read_focus), the one that reads again right before the
+        keys go out, so the gate scores the line on the same read and the
+        same rule (verify 3k: B3's sentence was denied unread at the gate
+        while the executor could read TextEdit's text area). The element
+        comes as the gate's element (read_element); the reader's role and
+        name go with the line as `expect_focus`, which the executor checks
+        right before the keys (input_focus.same_element). None for a
+        Return, Space or held key: those are scored on the type's own
+        account (the sequence classes) or ask, never on a read afterward (a
+        read says where the keyboard is when it runs, not where the typing
+        went: Spotlight can reopen on its own, and Finder's desktop group
+        would pass a Return). SessionBrain reads through the client for
+        every line (clients with `ax.focus`), which checks the element
+        before the key itself."""
+        reader = getattr(self.executor, "read_focus", None)
+        if reader is None or cmd is None or cmd.verb not in TEXT_VERBS or self._stopping():
+            return None
+        try:
+            got = reader()
+        except Exception:
+            got = None
+        if got is None:
+            return None
+        kind, observed = got
+        el = read_element(observed)
+        self._log("focus_read", verb=cmd.verb, kind=kind, ok=el is not None)
+        if el is None:
+            return None
+        self._read_raw = {
+            "role": str(observed.get("focus_role") or "")[:128],
+            "title": str(observed.get("focus_name") or "")[:256],
+        }
+        bundle = observed.get("typed_bundle")
+        return el, bundle if isinstance(bundle, str) and 0 < len(bundle) <= 255 else None
 
     async def app_after_last_line(self) -> str | None:
         """The bundle id of the app in front, from a client report read after
@@ -5128,7 +5190,7 @@ class Brain:
         Unchanged without a plan, a read or the capability (fail closed)."""
         if plan is None or not self.gate.asks_for_unknown_focus(verdict):
             return verdict
-        read = await self.read_focus_now()
+        read = await self.read_focus_now(cmd)
         if read is None or self._stopping():
             return verdict
         focus, app = read
@@ -5254,7 +5316,7 @@ class Brain:
             or self.client_focus() is not None
         ):
             return verdict
-        read = await self.read_focus_now()
+        read = await self.read_focus_now(cmd)
         if read is None or self._stopping():
             return verdict
         focus, app = read
@@ -5290,19 +5352,25 @@ class Brain:
         app = (plan or {}).get("app") or self.reported_keys_app()
         typed = delivery(res.observed) if cmd.verb == "type" else None
         if cmd.verb == "type":
-            self._log_typed_account(typed)
+            self._log_typed_account(typed, res.observed)
         self._ran_chain.append(
             RanLine(cmd, app if isinstance(app, str) else None, time.monotonic(), self.ran_serial(), typed)
         )
         del self._ran_chain[:-3]
 
-    def _log_typed_account(self, typed: Delivery | None) -> None:
+    def _log_typed_account(self, typed: Delivery | None, observed: object = None) -> None:
         """A type line's account in the run log, for the live record (verify
         3j saw a query read back "unread" with no way to tell why): the app,
         role, identifier, chrome marker and verdict; never the text, nor the
-        field's name (app text). `account` False when the type carried none."""
+        field's name (app text). `account` False when the type carried none,
+        then with the role and app of the named element it landed on when
+        the result names one (the CLI executor: an element that takes no
+        text)."""
         if typed is None:
-            self._log("typed_account", account=False)
+            landed = observed if isinstance(observed, dict) else {}
+            role, bundle = landed.get("focus_role"), landed.get("typed_bundle")
+            extra = {k: v[:64] for k, v in (("role", role), ("bundle", bundle)) if isinstance(v, str) and v}
+            self._log("typed_account", account=False, **extra)
             return
         el = typed.element
         self._log(
@@ -8025,20 +8093,34 @@ class Brain:
                 if res.error == STOPPED_BEFORE_SEND:
                     self._skip_stopped(cmd, timing, held, typed_state)
                     return
-        if res.error and res.error.startswith(SECURE_FIELD) and not verdict.confirmed:
+        unread = res.error == UNREAD_FOCUS and not verdict.confirmed
+        if (res.error and res.error.startswith(SECURE_FIELD) and not verdict.confirmed) or unread:
             # The client found a password field the brain could not name (it
-            # refuses to type there without a yes, and posted nothing). Ask
-            # the user, whatever the confirmations setting, then send the
-            # line again with the yes.
-            remember_typed(cmd.args.get("text"), "password")
-            self.print(f"  {cmd.raw}: the client says the focused field is or may be a password field, asking first")
-            self._log("secure_field_ask", line=cmd.raw, forced=True, reason=SECURE_FOCUS_REASON)
-            self._secure_focus = True  # Space and Return there ask too
+            # refuses to type there without a yes, and posted nothing), or
+            # the CLI executor could name no element with the keyboard for a
+            # type (unread_focus: nothing typed). Ask the user, whatever the
+            # confirmations setting, then send the line again with the yes.
+            # The unread type gets the gate's own unknown-focus ask, the one a
+            # typed line nobody could name gets before the executor: one rule
+            # for a type, one forced ask in the record (verify 3k).
+            if unread:
+                reason = UNKNOWN_FOCUS
+                self.print(f"  {cmd.raw}: no element with the keyboard could be named, asking first")
+                self._log("unread_focus_ask", line=cmd.raw, forced=True, reason=reason)
+            else:
+                reason = SECURE_FOCUS_REASON
+                remember_typed(cmd.args.get("text"), "password")
+                self.print(
+                    f"  {cmd.raw}: the client says the focused field is or may be a password field, asking first"
+                )
+                self._log("secure_field_ask", line=cmd.raw, forced=True, reason=reason)
+                self._secure_focus = True  # Space and Return there ask too
             self._restore_gate(held, typed_state)
             await self._start_retry(cmd, frame)
-            verdict = await self._finalize(cmd, Verdict("confirm", SECURE_FOCUS_REASON, force=True))
+            verdict = await self._finalize(cmd, Verdict("confirm", reason, force=True))
             timing.extra["verdict"] = verdict.action
             if verdict.action == "deny":
+                timing.extra["deny_reason"] = verdict.reason  # as a gate denial records it
                 res = ExecResult(cmd, error=f"denied: {verdict.reason}")
             elif self._stopping():
                 self._skip_stopped(cmd, timing, held, typed_state)

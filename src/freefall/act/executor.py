@@ -14,15 +14,14 @@ from ..safety.killswitch import KillSwitch
 from ..types import Frame
 from .events import HeldState, OSEvent, plan_events, release_all
 from .input_focus import (
-    SECURE_DETAIL,
-    SECURE_FIELD,
+    REFUSAL_DETAILS,
     TYPE_LAND_POLL_S,
     TYPE_LAND_WAIT_S,
     FocusedInput,
     checks_landing,
+    focus_refusal,
     goes_to_focused_field,
     read_back,
-    secure_or_unread,
 )
 from .mapping import Mapping
 
@@ -147,15 +146,17 @@ class Executor:
         except Exception as exc:
             res.error = str(exc)
             return res
-        typing = None
+        typing, landed_on = None, None
         if self.live and self.focus is not None and goes_to_focused_field(cmd) and not cmd.args.get("confirmed"):
             # Keys land in whatever has keyboard focus: never in a password
-            # field, or where it cannot be read, without the user's yes on
-            # this line (the brain asks and sends it again confirmed).
-            refused, typing = self._focus_check(cmd)
-            if refused:
-                res.error = SECURE_FIELD
-                res.refusal_detail = SECURE_DETAIL
+            # field, where it cannot be read, or (a type) where no element is
+            # named, without the user's yes on this line (the brain asks and
+            # sends it again confirmed); never into another element than the
+            # one the gate judged the line on.
+            refusal, typing, landed_on = self._focus_check(cmd)
+            if refusal:
+                res.error = refusal
+                res.refusal_detail = REFUSAL_DETAILS[refusal]
                 res.events = []
                 return res
         try:
@@ -167,8 +168,11 @@ class Executor:
             self.release_all()
         res.posted_t = self.clock.now()
         res.injected = self.live and res.error is None
-        if typing is not None and res.error is None and self._delivered(res):
-            res.observed = await self._attest(cmd.args.get("text", ""), typing)
+        if res.error is None and self._delivered(res):
+            if typing is not None:
+                res.observed = await self._attest(cmd.args.get("text", ""), typing)
+            elif landed_on is not None:
+                res.observed = landed_on  # the named element the keys landed on; no account
         return res
 
     def _delivered(self, res: ExecResult) -> bool:
@@ -183,41 +187,64 @@ class Executor:
             return False
         return any(ev.kind in ("unicode", "key_down") for ev in res.events)
 
-    def _focus_check(self, cmd: Command) -> tuple[bool, _Typing | None]:
-        """Whether `cmd` is refused (a password field, a focus that cannot
-        be read, a browser naming none, no element named under Secure Input:
-        input_focus.secure_or_unread) and, for a type into a verified text
-        input, what its account is read on. An unknown keys focus (no app
-        named) types as before the reader, with no account."""
+    def _focus_check(self, cmd: Command) -> tuple[str | None, _Typing | None, dict[str, str] | None]:
+        """What the read before the keys go out says of `cmd`: the refusal
+        (input_focus.focus_refusal: a password field, a focus that cannot be
+        read, a browser naming none, no element named under Secure Input, the
+        line carrying the read the gate judged it on while another element
+        or none has the keyboard now, or a type with no element named at
+        all), else for a type into a verified text input what its account is
+        read on, else for a type into a named element that takes no text
+        that element's report (no account)."""
         pid, read = self.focus.read_keys_focus()
-        if secure_or_unread(read, secure_input=self.focus.secure_input_on(), browser=self.focus.is_browser(pid)):
-            return True, None
+        refusal = focus_refusal(
+            cmd,
+            read,
+            secure_input=self.focus.secure_input_on(),
+            browser=self.focus.is_browser(pid),
+            expected=cmd.args.get("expect_focus"),
+        )
+        if refusal:
+            return refusal, None, None
         el = read.element
-        if cmd.verb != "type" or el is None or not el.editable:
-            return False, None  # no input verified: typed as before, with no account
+        if cmd.verb != "type" or el is None:
+            return None, None, None  # no input verified: typed as before, with no account
+        if not el.editable:
+            return None, None, self._named(el, pid)
         text = cmd.args.get("text", "")
         before = el.read_value() if checks_landing(text) else None
-        return False, _Typing(el, before, self.focus.delivered_bundle(el.pid if el.pid is not None else pid))
+        return None, _Typing(el, before, self.focus.delivered_bundle(el.pid if el.pid is not None else pid)), None
 
-    def field_with_keys(self) -> dict[str, str] | None:
-        """The field that has the keyboard now, as the reader names it, in
-        the shape of a type line's account without focus_verified or
-        typed_landed (FocusedInput.report plus typed_bundle): the brain's
-        confirming read at a Return after a pass-through line, which checks
-        that the field the type's account named still has the keys
-        (Brain._same_field_now). None without a reader or when no element
-        can be named. Never a value."""
-        if self.focus is None:
-            return None
-        pid, read = self.focus.read_keys_focus()
-        el = read.element
-        if el is None:
-            return None
+    def _named(self, el: FocusedInput, pid: int | None) -> dict[str, str]:
+        """An element as the reader names it, in the shape of a type line's
+        account without focus_verified or typed_landed (FocusedInput.report
+        plus typed_bundle). Never a value."""
         observed = el.report()
         bundle = self.focus.delivered_bundle(el.pid if el.pid is not None else pid)
         if bundle:
             observed["typed_bundle"] = bundle
         return observed
+
+    def read_focus(self) -> tuple[str, dict[str, str] | None] | None:
+        """The brain's on-demand read on this path (Brain.read_focus_now),
+        the same reader that reads before the keys go out: the read's kind
+        (element, nothing, unknown, unreadable) and, for an element, its
+        report as `_named` shapes it, a password field included (marked
+        focus_secure, its value never read). None without a reader or in a
+        dry run."""
+        if self.focus is None or not self.live:
+            return None
+        pid, read = self.focus.read_keys_focus()
+        el = read.element
+        return read.kind, (self._named(el, pid) if el is not None else None)
+
+    def field_with_keys(self) -> dict[str, str] | None:
+        """The field that has the keyboard now (read_focus), for the brain's
+        confirming read at a Return after a pass-through line, which checks
+        that the field the type's account named still has the keys
+        (Brain._same_field_now). None when no element can be named."""
+        got = self.read_focus()
+        return got[1] if got is not None else None
 
     async def _attest(self, text: str, typing: _Typing) -> dict[str, str]:
         """The client's own account of where a type line's keys went

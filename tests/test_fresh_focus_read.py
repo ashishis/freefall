@@ -175,7 +175,7 @@ def brain(read=(dict(QUICK), CAL), client=None, expect=None, verdict_again=None)
     """A stand-in with what Brain._with_fresh_read reads."""
     logs = []
 
-    async def read_focus_now():
+    async def read_focus_now(cmd=None):
         return read
 
     async def with_fresh_read(cmd, v, read_focus, read_app, frame, context, **plan):
@@ -309,7 +309,7 @@ def screen_brain(new_rows, read=NAME, *, came=True, verdict_floor=True):
     f41 = Frame(b"", 1280, 831, 6.0, seq=41)
     logs = []
 
-    async def read_focus_now():
+    async def read_focus_now(cmd=None):
         return dict(read), "com.apple.finder"
 
     b = SimpleNamespace(
